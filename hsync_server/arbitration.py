@@ -38,7 +38,7 @@ from hsync_common.models.arbitration import (
 from hsync_common.models.version import new_version_id
 
 from hsync_server.transfer_paths import needs_compact_name
-from hsync_server.versions import get_server_cid, get_version_store
+from hsync_server.versions import get_server_cid, get_version_store, version_lock
 
 __all__ = [
     "ArbitrationOutcome",
@@ -97,17 +97,14 @@ def arbitrate_upload(
     server_cid = get_server_cid()
     advance = plan_self_record(stored, disk_hash, server_cid)
     if advance is not None:
-        store.record(
-            relpath,
-            base_hash=advance.base_hash,
-            vclock=advance.vclock,
-            version_id=new_version_id(),
-            origin_cid=server_cid,
-        )
-        # Persist immediately: the self-record must survive a restart and a
-        # reset_cache(), so listings/events keep advertising the advanced
-        # version (the in-memory record alone would be lost).
-        store.save()
+        with version_lock(bucket):
+            store.record_committed(
+                relpath,
+                base_hash=advance.base_hash,
+                vclock=advance.vclock,
+                version_id=new_version_id(),
+                origin_cid=server_cid,
+            )
         stored = store.get(relpath)
 
     return decide_arbitration(

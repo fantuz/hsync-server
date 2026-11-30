@@ -10,6 +10,7 @@ This module provides the REST API endpoints for:
 - Getting upload status for resumable uploads
 """
 
+import hashlib
 import hmac
 import json
 from collections.abc import Iterator
@@ -116,7 +117,10 @@ async def get_upload_status(
 
     if Path(partial_path).exists():
         partial_size = Path(partial_path).stat().st_size
-        if size > 0 and partial_size >= size:
+        known_empty = size == 0 and (
+            "size" in request.query_params or sha256sum == hashlib.sha256(b"").hexdigest()
+        )
+        if known_empty or (size > 0 and partial_size >= size):
             # Partial file is invalid, remove it
             remove(partial_path)
             return JSONResponse(

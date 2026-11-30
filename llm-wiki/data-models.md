@@ -23,13 +23,22 @@ process-local state and the installation SQLite store.
 | Delta literal-payload tokens `delta_token_store` | `api/files/delta/tokens.py` | process memory (`RLock`-guarded) + payload temp files | none (TTL-reaped) |
 | Per-bucket WS pools | `hsync_server/api/connection_manager.py::bucket_manager` | process memory | none (live connections) |
 | Tombstone stores (per bucket) | `tombstones.py` cache | process memory + SQLite | per-bucket DB `server/<bucket>.db` (`tombstones` table) |
-| Version stores (per bucket) | `versions.py` cache | process memory + SQLite | per-bucket DB `server/<bucket>.db` (`versions` table) |
+| Version stores (per bucket) | `hsync_server/versions.py::BucketVersionStore.record_committed` | process memory + SQLite | The uploader's clock floor, folder registration and version row commit together. Listing and arbitration readers receive the staged entry after commit. |
+| Latest upload receipt (per bucket) | `hsync_server/publish_state.py::publish_file` | SQLite | The `pending_publish` row stores the latest bucket-relative filename, stage token, file identities, digest and version in the same transaction. The next upload replaces the row. |
 | Accounts + membership | `auth_store/` | SQLite | global `server/auth.db` (`clients`, `bucket_members` tables) |
 
 The SHA-256 cache maps `sha256(filepath) -> (file_sha256, mtime_ns, ctime_ns, size)`: a
 cached digest is served only while the file's current metadata matches the
 captured pair, otherwise the entry is dropped and callers recompute (see
 [modules/infrastructure.md](modules/infrastructure.md) — Hash cache).
+
+A successful publish consumes the private same-directory staging filename.
+After a worker exits, a remaining stage identifies an unfinished rename. The
+hub verifies its identity and checksum, the prior destination and the committed
+version before promoting it. The startup hash walk removes a private stage
+left before its transaction committed. A retained SQLite database or WAL can
+contain the latest upload's relative filename. This recovery covers process
+termination. Power-loss behavior also depends on filesystem directory durability.
 
 ## Accounts and membership (`auth_store/`)
 

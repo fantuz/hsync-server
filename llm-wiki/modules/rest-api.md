@@ -179,12 +179,13 @@ modification time, 0 ⇒ unknown ⇒ hash fallback). Behavior:
   neither side is ever fully buffered in memory nor is the event loop
   stalled; the cap is the declared `size` (anti decompression-bomb) and a
   decompressed size different from `size` is rejected.
-- On success the post-publish bookkeeping is shared with delta apply through
-  `hsync_server/api/files/version_publish.py::record_published_version`: invalidate then
-  repopulate the SHA-256 cache (`hsync_server/hashes.py::set_sha256_hash`), clear the
-  deletion marker (`hsync_server/tombstones.py::clear_deletion`), record the causal version
-  and capture the published model for the WebSocket broadcast. The helper keeps
-  the cache order canonical (invalidate before set) for both endpoints.
+- Full upload and delta apply share `hsync_server/publish_state.py::publish_file`.
+  The bucket transaction records the version, clock floor, tombstone removal
+  and the name and identity of the verified staging file. An atomic rename
+  consumes the staging file and the hash cache is updated. The handler
+  captures the published model for the WebSocket broadcast afterwards.
+  `retry_pending_publish` checks the receipt on authorized requests and at
+  startup. It verifies the SHA-256 before replaying an interrupted rename.
 - Size guard `get_max_upload_size()` (`hsync_server/config.py::get_max_upload_size`) → `FileTooLargeError`.
 - **Filename policy** (`hsync_server/api/files/upload.py::_validate_upload_request`): the wire
   `filename` is validated with `is_valid_filename` — the portable policy shared
@@ -442,9 +443,8 @@ This prevents race conditions where multiple clients would write to the same
 race check and released after the atomic rename, ensuring that the entire
 apply operation is atomic with respect to other delta applies on the same file.
 Publishing a rebuilt version reuses the same
-`hsync_server/api/files/version_publish.py::record_published_version` bookkeeping as the
-full-upload endpoint (cache invalidation order, tombstone clearing, causal
-version, broadcast model capture).
+`hsync_server/api/files/version_publish.py::record_published_version` call as
+the full-upload endpoint, including its crash recovery and broadcast model.
 
 **Caps and limits**:
 - `POST /delta/signatures` body size: max 50 MB (`_MAX_SIGNATURES_BODY_SIZE`,
@@ -482,9 +482,8 @@ includes the wall-clock duration via `format_duration(..., subsecond=True)`.
 - `api/file_utils.py`: sentinel handling (`hsync-common/hsync_common/models/sentinel.py::is_sentinel_file` /
   `hsync_server/api/file_utils.py::ensure_sentinel_in_dir`), empty-dir cleanup (`hsync_server/api/file_utils.py::cleanup_empty_dir`),
   timestamp updates with far-future clamp (`hsync_server/api/file_utils.py::update_file_timestamp`).
-- `api/files/version_publish.py`: `record_published_version` — shared post-publish
-  bookkeeping (hash cache, deletion marker, causal version, broadcast model)
-  used by full upload and delta apply.
+- `api/files/version_publish.py` contains `record_published_version`, the
+  full-upload and delta wrapper that captures the model after publication.
 
 > Validation primitives are reused from `hsync_common` (path_validation,
 > permissions); do not reimplement them here (DRY rule, `AGENTS.md`).

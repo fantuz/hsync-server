@@ -21,11 +21,42 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
-from hsync_common.models.sqlstore import get_state_db, reset_state_db_cache
+from hsync_common.models.sqlstore import StateDb, get_state_db, reset_state_db_cache
 
 from hsync_server.config import get_state_db_path
+
+_db_pid = os.getpid()
+_worker_guard = threading.Lock()
+
+
+def _worker_pid() -> int:
+    """Both registries share SQLite's handle cache. Reset it once per child."""
+    global _db_pid
+    current = os.getpid()
+    if current != _db_pid:
+        with _worker_guard:
+            if current != _db_pid:
+                reset_state_db_cache()
+                _db_pid = current
+    return current
+
+
+def worker_state_db(path: str) -> StateDb:
+    """Open a worker-owned handle even when recovery precedes store creation."""
+    _worker_pid()
+    return get_state_db(path)
+
+
+@contextmanager
+def bucket_transaction(db: StateDb) -> Iterator[None]:
+    """Require a reserved write transaction even when BEGIN encounters contention."""
+    with db.transaction():
+        if not db.conn.in_transaction:
+            raise OSError("Could not reserve the bucket metadata transaction")
+        yield
 
 
 def bucket_state_identity(bucket: str) -> tuple[str, str]:
@@ -36,7 +67,7 @@ def bucket_state_identity(bucket: str) -> tuple[str, str]:
     stores from this pair, so the identity resolution lives in one place.
     """
     db_path = get_state_db_path(bucket)
-    folder_id = get_state_db(db_path).ensure_bucket_id(bucket)
+    folder_id = worker_state_db(db_path).ensure_bucket_id(bucket)
     return db_path, folder_id
 
 
@@ -51,18 +82,19 @@ class PerBucketStores[T]:
 
     def _rebind_after_fork(self) -> None:
         """Drop inherited SQLite handles after a worker fork."""
-        current = os.getpid()
-        if self._pid is None:
-            self._pid = current
+        current = _worker_pid()
+        if self._pid == current:
             return
-        if self._pid != current:
-            self._stores.clear()
-            self._locks.clear()
-            reset_state_db_cache()
-            self._pid = current
+        with _worker_guard:
+            if self._pid != current:
+                self._stores.clear()
+                self._locks.clear()
+                self._locks_guard = threading.Lock()
+                self._pid = current
 
     def lock(self, bucket: str) -> threading.RLock:
         """Return the per-bucket ``RLock`` used to serialize store mutations."""
+        self._rebind_after_fork()
         with self._locks_guard:
             lock = self._locks.get(bucket)
             if lock is None:
@@ -90,3 +122,8 @@ class PerBucketStores[T]:
         """Drop every cached store and lock (tests / process teardown)."""
         self._stores.clear()
         self._locks.clear()
+
+    def forget(self, bucket: str) -> None:
+        """Reload this bucket lazily after an external worker committed a publication."""
+        with self.lock(bucket):
+            self._stores.pop(bucket, None)

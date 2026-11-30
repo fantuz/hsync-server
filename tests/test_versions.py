@@ -1,12 +1,16 @@
 """Tests for the server SQLite version store (ADR-0025)."""
 
 import os
+import sqlite3
 
+import pytest
 from hsync_common.constants import HSYNCSTATE_FILENAME, HSYNCTOMBSTONES_FILENAME
+from hsync_common.models.sqlstore import get_state_db, reset_state_db_cache
 
 from hsync_server.tombstones import get_tombstone_store, record_deletion
 from hsync_server.tombstones import reset_cache as reset_ts
 from hsync_server.versions import (
+    clear_version,
     get_server_cid,
     get_version_store,
     record_version,
@@ -17,6 +21,85 @@ from hsync_server.versions import (
 
 
 class TestVersionStorePersistence:
+    def test_durable_replacement_supersedes_failed_clear(self, tmp_path, monkeypatch):
+        cid = "Cid123456789012345678"
+        bucket = str(tmp_path)
+        path = str(tmp_path / "a")
+        other = str(tmp_path / "b")
+        record_version("photos", bucket, path, "ab" * 32, {cid: 1})
+        record_version("photos", bucket, other, "ac" * 32, {cid: 2})
+        db = get_version_store("photos").database
+
+        def fail(*args):
+            raise sqlite3.OperationalError("injected failed clear")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(db, "delete_versions", fail)
+            with pytest.raises(sqlite3.OperationalError):
+                clear_version("photos", bucket, path)
+        record_version("photos", bucket, path, "cd" * 32, {cid: 3})
+        clear_version("photos", bucket, other)
+        reset_cache()
+        reset_state_db_cache()
+        assert get_version_store("photos").base_hash("a") == "cd" * 32
+
+    def test_counter_folder_and_version_share_one_commit(self, tmp_path):
+        store = get_version_store("photos")
+        db = get_state_db(store.db_path)
+        writes = []
+        commits = []
+
+        def trace(sql):
+            if sql.lstrip().upper().startswith("INSERT "):
+                table = sql.split("INTO ", 1)[1].split()[0]
+                writes.append((table, db.conn.in_transaction))
+            if sql == "COMMIT":
+                commits.append(sql)
+
+        db.conn.set_trace_callback(trace)
+        try:
+            record_version("photos", str(tmp_path), str(tmp_path / "a"), "ab" * 32, {"node": 7})
+        finally:
+            db.conn.set_trace_callback(None)
+        assert {table.split("(")[0] for table, _ in writes} == {"counters", "folders", "versions"}
+        assert all(in_txn for _, in_txn in writes)
+        assert len(commits) == 1
+        assert db.conn.execute("PRAGMA synchronous").fetchone()[0] == 2
+
+    @pytest.mark.parametrize("failure", ["begin", "row", "commit"])
+    def test_failed_record_preserves_cache_and_reopened_database(
+        self, tmp_path, monkeypatch, failure
+    ):
+        bucket = str(tmp_path)
+        path = str(tmp_path / "a")
+        cid = "Cid123456789012345678"
+        record_version("photos", bucket, path, "ab" * 32, {cid: 4})
+        store = get_version_store("photos")
+        db = get_state_db(store.db_path)
+        original = store.get("a")
+
+        def fail(*args, **kwargs):
+            raise sqlite3.OperationalError("injected transaction failure")
+
+        with monkeypatch.context() as inject:
+            method = {"begin": "begin_immediate", "row": "upsert_version", "commit": "commit"}
+            inject.setattr(db, method[failure], fail)
+            with pytest.raises((sqlite3.OperationalError, OSError)):
+                record_version("photos", bucket, path, "cd" * 32, {cid: 15})
+        assert store.get("a") == original
+        assert not db.conn.in_transaction
+        assert db.counter("vclock") == 4
+        reset_cache()
+        reset_state_db_cache()
+        assert get_version_store("photos").get("a") == original
+        record_version("photos", bucket, path, "cd" * 32, {cid: 15})
+        reset_cache()
+        reset_state_db_cache()
+        reopened = get_version_store("photos")
+        assert reopened.base_hash("a") == "cd" * 32
+        assert reopened.get("a")["vclock"] == {cid: 15}
+        assert get_state_db(reopened.db_path).counter("vclock") == 15
+
     def test_record_survives_cache_reset(self, tmp_path):
         bucket = tmp_path / "photos"
         bucket.mkdir()

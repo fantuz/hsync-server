@@ -2,8 +2,7 @@
 """Recover the boundary between a filesystem rename and its SQLite bookkeeping."""
 
 import sqlite3
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing
 from os import lstat, replace
 from pathlib import Path
 
@@ -13,6 +12,7 @@ from hsync_common.path_validation import is_valid_bucket_name
 
 from hsync_server.api.utils import resolve_within_bucket
 from hsync_server.config import get_state_db_path
+from hsync_server.store_registry import bucket_transaction
 from hsync_server.tombstones import (
     clear_deletion,
     clear_deletion_tree,
@@ -24,14 +24,6 @@ from hsync_server.tombstones import (
 from hsync_server.versions import get_version_store, move_version, move_version_prefix, version_lock
 
 _pending: set[str] = set()
-
-
-@contextmanager
-def _transaction(db: StateDb) -> Iterator[None]:
-    with db.transaction():
-        if not db.conn.in_transaction:
-            raise OSError("Could not reserve the rename transaction")
-        yield
 
 
 def _file_id(path: str) -> str:
@@ -58,7 +50,7 @@ def _settle(db: StateDb, root: str, bucket: str) -> None:
         if _matches(dst, row["identity"]):
             raise OSError("Both endpoints match the pending rename")
         # No move took place. The original markers and versions are still intact.
-        with _transaction(db):
+        with bucket_transaction(db):
             db.conn.execute("DELETE FROM pending_rename WHERE bucket=?", (bucket,))
         return
     if not _matches(dst, row["identity"]):
@@ -66,7 +58,7 @@ def _settle(db: StateDb, root: str, bucket: str) -> None:
 
     with tombstone_lock(bucket), version_lock(bucket):
         try:
-            with _transaction(db):
+            with bucket_transaction(db):
                 if Path(dst).is_dir():
                     record_deletion_tree(bucket, root, dst, cid=row["cid"], moved_from=src)
                     move_version_prefix(bucket, root, src, dst)
@@ -97,7 +89,7 @@ def move_and_record(
     db = get_state_db(get_state_db_path(bucket))
     root = str(Path(root).resolve())
     retry_pending_rename(bucket, root)
-    with _transaction(db):
+    with bucket_transaction(db):
         db.conn.execute(
             "CREATE TABLE IF NOT EXISTS pending_rename (bucket TEXT PRIMARY KEY, src TEXT, dst TEXT, "
             "identity TEXT, cid TEXT, digest TEXT)"

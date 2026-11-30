@@ -12,8 +12,8 @@ binary literal payload. The server:
 2. validates every op against base/literal bounds and total coverage (422),
 3. rebuilds into a ``.delta.part`` sibling and verifies the final SHA-256
    (422 on mismatch — the file is never corrupted in place),
-4. atomically renames, then updates hash cache, tombstones and broadcasts the
-   ``modified`` event — the same post-conditions as a full upload.
+4. commits the causal metadata and publication receipt, promotes the verified
+   inode, then broadcasts the ``modified`` event just as a full upload does.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from os import remove, replace
+from os import fsync, remove, replace
 from pathlib import Path
 from shutil import copy2
 from typing import Annotated, Any, Literal, cast
@@ -326,9 +326,6 @@ async def _publish_delta(
     update_file_timestamp(part_path, str(meta.get("mtime") or ""))
     if permissions:
         await set_permissions(part_path, permissions)
-    if destination_mutation_since(bucket, bucket_root, file_location, dest_existed, dest_marker):
-        log.info(f"Delta apply rejected (destination changed): {file_location}")
-        return JSONResponse(status_code=409, content={"detail": "destination_changed"})
     # Preserve the content this publish replaces (ADR-0057).
     await asyncio.to_thread(
         capture_file,
@@ -338,11 +335,14 @@ async def _publish_delta(
         reason=HISTORY_REASON_OVERWRITE,
         cid=cid,
     )
-    replace(part_path, file_location)
+    if destination_mutation_since(bucket, bucket_root, file_location, dest_existed, dest_marker):
+        log.info(f"Delta apply rejected (destination changed): {file_location}")
+        return JSONResponse(status_code=409, content={"detail": "destination_changed"})
     src = await record_published_version(
         bucket=bucket,
         local_bucket=local_bucket,
         file_location=file_location,
+        staging_file=part_path,
         base_hash=rebuilt_sha256,
         version_id=str(meta.get("version_id") or "") or None,
         origin_cid=cid if is_valid_cid(cid) else None,
@@ -471,7 +471,7 @@ async def delta_apply(
 
             def _rebuild(target: str) -> str:
                 with open(literal_tmp, "rb") as literal_stream:
-                    return reconstruct_and_verify(
+                    digest = reconstruct_and_verify(
                         file_location,
                         ops,
                         literal_stream,
@@ -479,6 +479,11 @@ async def delta_apply(
                         expected_sha256=new_sha256,
                         expected_size=new_size,
                     )
+                # The common helper closes and verifies its output. Match full
+                # uploads' data flush before the publication receipt can commit.
+                with open(target, "r+b") as rebuilt:
+                    fsync(rebuilt.fileno())
+                return digest
 
             try:
                 rebuilt_sha256 = await asyncio.to_thread(_rebuild, part_path)

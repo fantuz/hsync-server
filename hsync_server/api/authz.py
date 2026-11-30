@@ -30,6 +30,7 @@ from hsync_server.auth import AuthContext
 from hsync_server.auth_store import get_auth_store
 from hsync_server.config import get_buckets_path
 from hsync_server.exceptions import BucketNotFoundError, InvalidBucketNameError
+from hsync_server.publish_state import retry_pending_publish
 
 __all__ = ["bucket_or_404", "check_bucket_access", "ensure_bucket_access"]
 
@@ -67,6 +68,7 @@ def check_bucket_access(bucket: str, ctx: AuthContext) -> None:
         # 404 to avoid leaking existence.
         raise BucketNotFoundError(details={"bucket": bucket})
     rename_state.retry_pending_rename(bucket, str(directory))
+    retry_pending_publish(bucket, str(directory))
 
 
 def ensure_bucket_access(bucket: str, ctx: AuthContext) -> None:
