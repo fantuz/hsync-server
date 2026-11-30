@@ -115,9 +115,19 @@ cd ../hsync-common && .venv/bin/python -m pytest && cd ../hsync-server && .venv/
 Releases are **tag-driven**: pushing a `vX.Y.Z` tag triggers the
 `release.yml` GitHub Actions workflow, which builds and pushes the multi-arch
 (amd64 + arm64) Docker image to GHCR, then creates a GitHub Release with
-`install.sh`, `compose.yaml`, and `SHA256SUMS` as assets. The Dockerfile
-depends on `../hsync-common` at build time, so the workflow checks it out
-via a PAT.
+`install.sh`, `compose.yaml`, and `SHA256SUMS` as assets.
+
+### GitHub Actions credentials
+
+CI and release jobs check out the public `albertsdk/hsync-common` repository at
+`main` alongside the server. GitHub supplies the job's temporary `GITHUB_TOKEN`
+to `actions/checkout`. Fork maintainers can run these checkouts without creating
+an `HSYNC_COMMON_PAT` secret. The dependency checkout does not persist credentials
+for subsequent Git commands.
+
+CI requests `contents: read`. During a release, the image job uses
+`packages: write` to push to GHCR and `id-token: write` for keyless signing.
+The assets job uses `contents: write` to publish the GitHub Release.
 
 ### Version bump
 

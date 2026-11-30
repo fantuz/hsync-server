@@ -47,7 +47,7 @@ jobs:
           repository: albertsdk/hsync-common
           ref: main
           path: hsync-common
-          token: ${{ secrets.HSYNC_COMMON_PAT }}
+          persist-credentials: false
       - uses: docker/setup-qemu-action@v4.4.0
       - uses: docker/setup-buildx-action@v4.4.1
       - uses: docker/login-action@v4.8.0
@@ -99,7 +99,7 @@ jobs:
           repository: albertsdk/hsync-common
           ref: main
           path: hsync-common
-          token: ${{ secrets.HSYNC_COMMON_PAT }}
+          persist-credentials: false
       - uses: actions/setup-python@v7.1.0
         with: { python-version: "3.14.9" }
       - run: pipx install poetry==2.4.1
@@ -131,7 +131,7 @@ jobs:
           repository: albertsdk/hsync-common
           ref: main
           path: hsync-common
-          token: ${{ secrets.HSYNC_COMMON_PAT }}
+          persist-credentials: false
       # The .deb packages are cross-built for ARMv7/arm64 under qemu-user. The
       # QEMU that ships with the ubuntu-latest runner has regressed and makes gcc
       # crash deterministically with SIGSEGV (exit 139) while emitting -O3 code

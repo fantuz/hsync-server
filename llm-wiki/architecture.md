@@ -102,6 +102,9 @@ live in the global `server/auth.db` via the server-only `clients`/`bucket_member
 
 ## Build & packaging
 
+Workflow credentials and release permissions are documented in the
+[contributor guide](../CONTRIBUTING.md#github-actions-credentials).
+
 `compile.sh` freezes the server into a standalone executable with PyInstaller.
 Six targets:
 
