@@ -4,13 +4,13 @@ import os
 import sqlite3
 
 import pytest
-
 from hsync_common.constants import HSYNCSTATE_FILENAME, HSYNCTOMBSTONES_FILENAME
 from hsync_common.models.sqlstore import get_state_db, reset_state_db_cache
 
 from hsync_server.tombstones import get_tombstone_store, record_deletion
 from hsync_server.tombstones import reset_cache as reset_ts
 from hsync_server.versions import (
+    clear_version,
     get_server_cid,
     get_version_store,
     record_version,
@@ -21,6 +21,28 @@ from hsync_server.versions import (
 
 
 class TestVersionStorePersistence:
+    def test_durable_replacement_supersedes_failed_clear(self, tmp_path, monkeypatch):
+        cid = "Cid123456789012345678"
+        bucket = str(tmp_path)
+        path = str(tmp_path / "a")
+        other = str(tmp_path / "b")
+        record_version("photos", bucket, path, "ab" * 32, {cid: 1})
+        record_version("photos", bucket, other, "ac" * 32, {cid: 2})
+        db = get_version_store("photos").database
+
+        def fail(*args):
+            raise sqlite3.OperationalError("injected failed clear")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(db, "delete_versions", fail)
+            with pytest.raises(sqlite3.OperationalError):
+                clear_version("photos", bucket, path)
+        record_version("photos", bucket, path, "cd" * 32, {cid: 3})
+        clear_version("photos", bucket, other)
+        reset_cache()
+        reset_state_db_cache()
+        assert get_version_store("photos").base_hash("a") == "cd" * 32
+
     def test_counter_folder_and_version_share_one_commit(self, tmp_path):
         store = get_version_store("photos")
         db = get_state_db(store.db_path)

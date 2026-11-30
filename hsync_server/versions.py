@@ -30,6 +30,7 @@ from os.path import relpath
 from pathlib import Path
 
 from hsync_common.ids import is_valid_cid
+from hsync_common.models.sqlstore import StateDb
 from hsync_common.models.version import FileVersion, SyncStateStore, VersionInfo, relpath_in_bucket
 
 from hsync_server.config import get_state_dir
@@ -49,7 +50,43 @@ __all__ = [
     "version_lock",
 ]
 
+
 class BucketVersionStore(SyncStateStore):
+    def stage_record(
+        self,
+        relpath: str,
+        base_hash: str,
+        vclock: dict[str, int] | None,
+        version_id: str | None,
+        origin_cid: str | None,
+        corrected_mtime: int = 0,
+    ) -> SyncStateStore:
+        """Write one row on the caller's reserved transaction without altering the live cache."""
+        staged = SyncStateStore(self.db_path, self.folder_id, canonical_path=self.canonical_path)
+        staged.record(
+            relpath,
+            base_hash=base_hash,
+            vclock=vclock,
+            version_id=version_id,
+            origin_cid=origin_cid,
+            corrected_mtime=corrected_mtime,
+        )
+        staged.save()
+        return staged
+
+    def adopt(self, staged: SyncStateStore) -> None:
+        """Expose committed entries and supersede any failed clear for those paths."""
+        self._data.update(staged._data)
+        self._deleted_keys.difference_update(staged._data)
+        self._dirty_keys.difference_update(staged._data)
+        self._dirty = bool(self._deleted_keys or self._dirty_keys)
+
+    @property
+    def database(self) -> StateDb:
+        db = self._backend()
+        assert db is not None
+        return db
+
     def record_committed(
         self,
         relpath: str,
@@ -59,31 +96,18 @@ class BucketVersionStore(SyncStateStore):
         origin_cid: str | None,
         corrected_mtime: int = 0,
     ) -> None:
-        """Publish the new cache entry only after its clock floor and row commit."""
-        db = self._backend()
-        assert db is not None
-        staged = SyncStateStore(self.db_path, self.folder_id, canonical_path=self.canonical_path)
-        with bucket_transaction(db):
-            staged.record(
-                relpath,
-                base_hash=base_hash,
-                vclock=vclock,
-                version_id=version_id,
-                origin_cid=origin_cid,
-                corrected_mtime=corrected_mtime,
+        with bucket_transaction(self.database):
+            staged = self.stage_record(
+                relpath, base_hash, vclock, version_id, origin_cid, corrected_mtime
             )
-            staged.save()
-        self._data.update(staged._data)
-        # A previous failed clear may still have queued a delete for this key.
-        self._deleted_keys.difference_update(staged._data)
-        self._dirty_keys.difference_update(staged._data)
-        self._dirty = bool(self._deleted_keys or self._dirty_keys)
+        self.adopt(staged)
 
 
 # Fork-safe, thread-safe per-bucket registry (shared scaffolding with
 # ``tombstones.py``; see ``store_registry.PerBucketStores``).
 _registry: PerBucketStores[BucketVersionStore] = PerBucketStores()
 version_lock = _registry.lock
+forget_version_store = _registry.forget
 
 _SERVER_CID_FILENAME = ".hsyncnodeid"
 

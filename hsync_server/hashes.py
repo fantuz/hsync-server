@@ -238,6 +238,10 @@ def set_sha256_hashes(directory: str) -> int:
 
         for file in files:
             file_path = f"{root}/{file}"  # string concat: no Path object per entry
+            if file.startswith(".hsync-publish-") and file.endswith(".part.part"):
+                from hsync_server.publish_state import discard_orphan_stage
+
+                discard_orphan_stage(directory, file_path)
             # Skip hidden files using is_hidden_file
             if not is_hidden_file(file_path):
                 sha256 = compute_sha256(file_path)

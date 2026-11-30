@@ -24,6 +24,7 @@ from hsync_common.models.tombstone import (
     destination_mutated,
     marker_snapshot,
     relpath_in_bucket,
+    tombstone_key,
 )
 from loguru import logger as log
 
@@ -46,18 +47,30 @@ __all__ = [
     "tombstone_lock",
 ]
 
+
+class BucketTombstoneStore(TombstoneStore):
+    def forget_committed(self, relpath: str) -> None:
+        """Mirror a deletion already committed with the published version."""
+        key = tombstone_key(relpath)
+        self._data.pop(key, None)
+        self._deleted_keys.discard(key)
+        self._dirty_keys.discard(key)
+        self._dirty = bool(self._dirty_keys or self._deleted_keys)
+
+
 # Fork-safe, thread-safe per-bucket registry (shared scaffolding with
 # ``versions.py``; see ``store_registry.PerBucketStores``).
-_registry: PerBucketStores[TombstoneStore] = PerBucketStores()
+_registry: PerBucketStores[BucketTombstoneStore] = PerBucketStores()
 tombstone_lock = _registry.lock
+forget_tombstone_store = _registry.forget
 
 
-def get_tombstone_store(bucket: str) -> TombstoneStore:
+def get_tombstone_store(bucket: str) -> BucketTombstoneStore:
     """Return the cached store for a bucket, loading and pruning it on first use."""
 
-    def _build() -> TombstoneStore:
+    def _build() -> BucketTombstoneStore:
         db_path, folder_id = bucket_state_identity(bucket)
-        store = TombstoneStore(
+        store = BucketTombstoneStore(
             db_path=db_path,
             folder_id=folder_id,
             ttl_days=get_tombstone_ttl_days(),

@@ -55,6 +55,7 @@ from .middleware import (
     TransferAwareGZipMiddleware,
     VersionMiddleware,
 )
+from .publish_state import recover_publications
 from .rate_limiter import limiter, rate_limit_exceeded_handler
 from .rename_state import recover_pending_renames
 from .routers import auth_router, public_router
@@ -98,6 +99,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     register_sha256_cache_provider()
     buckets_path = get_buckets_path()
     recover_pending_renames(buckets_path)
+    recover_publications(buckets_path)
     log.info(f"Loading SHA-256 file hashes from: {buckets_path}")
     sha256_files = set_sha256_hashes(buckets_path)
     log.info(f"{sha256_files} files stored.")

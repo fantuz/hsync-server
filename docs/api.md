@@ -396,7 +396,14 @@ Authorization: Bearer hs_<account_id>_<secret>
 ```
 
 `status` is one of `new`, `resumable`, or `complete`. The client resumes the
-upload from `offset` bytes.
+upload from `offset` bytes. An explicitly empty file with a stale partial
+starts at zero.
+
+If a worker stops after it commits a verified upload or delta, the hub finishes
+the pending rename at startup or on the next authorized bucket request. Recovery
+checks the staged file's SHA-256 and the previous destination's identity. An
+independent change to the destination leaves the staged file available for
+inspection and blocks recovery in that bucket.
 
 ### Tombstones
 

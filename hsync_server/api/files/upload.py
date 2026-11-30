@@ -512,6 +512,10 @@ async def _arbitrate_publish_upload(
             )
         elif backup_path and Path(backup_path).exists():
             remove(backup_path)
+        # Recovery publishes this inode with its final timestamps and mode.
+        update_file_timestamp(file_location_tmp, mtime)
+        if permissions:
+            await set_permissions(file_location_tmp, permissions)
         if destination_mutation_since(
             bucket, bucket_root, file_location, dest_existed, dest_marker
         ):
@@ -524,12 +528,6 @@ async def _arbitrate_publish_upload(
                 None,
                 JSONResponse(status_code=409, content={"detail": "destination_changed"}),
             )
-        # Atomically move file to final destination (same-filesystem rename).
-        replace(file_location_tmp, file_location)
-        # Metadata only on content that passed integrity verification.
-        update_file_timestamp(file_location, mtime)
-        if permissions:
-            await set_permissions(file_location, permissions)
         # Captured while STILL holding the lock: the model must describe exactly
         # the generation this upload published, or a later same-path upload could
         # broadcast its content under this CID.
@@ -537,6 +535,7 @@ async def _arbitrate_publish_upload(
             bucket=bucket,
             local_bucket=local_bucket,
             file_location=file_location,
+            staging_file=file_location_tmp,
             base_hash=sha256sum_tmp,
             version_id=version_id or None,
             origin_cid=cid if is_valid_cid(cid) else None,

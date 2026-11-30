@@ -68,7 +68,7 @@ jobs:
 
       - name: Ruff (format check)
         working-directory: hsync-server
-        run: poetry run ruff format --check .
+        run: poetry run ruff format --diff .
 
       - name: Tests
         working-directory: hsync-server

@@ -100,3 +100,8 @@ class PerBucketStores[T]:
         """Drop every cached store and lock (tests / process teardown)."""
         self._stores.clear()
         self._locks.clear()
+
+    def forget(self, bucket: str) -> None:
+        """Reload this bucket lazily after an external worker committed a publication."""
+        with self.lock(bucket):
+            self._stores.pop(bucket, None)
