@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from os import remove, replace
+from os import fsync, remove, replace
 from pathlib import Path
 from shutil import copy2
 from typing import Annotated, Any, Literal, cast
@@ -471,7 +471,7 @@ async def delta_apply(
 
             def _rebuild(target: str) -> str:
                 with open(literal_tmp, "rb") as literal_stream:
-                    return reconstruct_and_verify(
+                    digest = reconstruct_and_verify(
                         file_location,
                         ops,
                         literal_stream,
@@ -479,6 +479,11 @@ async def delta_apply(
                         expected_sha256=new_sha256,
                         expected_size=new_size,
                     )
+                # The common helper closes and verifies its output. Match full
+                # uploads' data flush before the publication receipt can commit.
+                with open(target, "r+b") as rebuilt:
+                    fsync(rebuilt.fileno())
+                return digest
 
             try:
                 rebuilt_sha256 = await asyncio.to_thread(_rebuild, part_path)

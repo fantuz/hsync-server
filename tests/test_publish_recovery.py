@@ -36,6 +36,29 @@ async def _upload(client, url, body, counter):
     )
 
 
+async def _delta(client, url, filename, old, new):
+    meta = {
+        "cid": CID,
+        "base_sha256": _sha(old),
+        "new_sha256": _sha(new),
+        "new_size": len(new),
+        "block_size": 4096,
+        "compressed": False,
+        "payload_size": len(new),
+        "ops": [{"type": "data", "offset": 0, "length": len(new), "data_offset": 0}],
+        "permissions": "644",
+        "mtime": "1700000000",
+        "corrected_mtime": 1700000000,
+        "vclock": {CID: 4},
+        "version_id": "generation-4",
+    }
+    return await client.post(
+        f"{url}/delta/apply",
+        data={"path": filename, "metadata": json.dumps(meta)},
+        files={"file": ("delta.bin", new, "application/octet-stream")},
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", ["upload", "delta"])
 @pytest.mark.parametrize("restart", [False, True])
@@ -58,26 +81,7 @@ async def test_interrupted_publish_recovers_exact_generation(
         if transport == "upload":
             response = await _upload(client, url, new, 4)
         else:
-            meta = {
-                "cid": CID,
-                "base_sha256": _sha(old),
-                "new_sha256": _sha(new),
-                "new_size": len(new),
-                "block_size": 4096,
-                "compressed": False,
-                "payload_size": len(new),
-                "ops": [{"type": "data", "offset": 0, "length": len(new), "data_offset": 0}],
-                "permissions": "644",
-                "mtime": "1700000000",
-                "corrected_mtime": 1700000000,
-                "vclock": {CID: 4},
-                "version_id": "generation-4",
-            }
-            response = await client.post(
-                f"{url}/delta/apply",
-                data={"path": target.name, "metadata": json.dumps(meta)},
-                files={"file": ("delta.bin", new, "application/octet-stream")},
-            )
+            response = await _delta(client, url, target.name, old, new)
     assert response.status_code == 500, response.text
     assert target.read_bytes() == old
     (parked,) = root.glob(".hsync-publish-*.part.part")
@@ -106,6 +110,29 @@ async def test_interrupted_publish_recovers_exact_generation(
     target.unlink()
     publish_state.recover_publications(temp_buckets_dir)
     assert not target.exists()
+
+
+@pytest.mark.asyncio
+async def test_failed_delta_flush_preserves_published_generation(
+    client, temp_buckets_dir, monkeypatch
+):
+    root = Path(temp_buckets_dir) / "deltaflush"
+    root.mkdir()
+    url = "/api/v1/buckets/deltaflush/files"
+    target = root / "sample.bin"
+    old = b"stable"
+    response = await _upload(client, url, old, 2)
+    assert response.status_code == 201, response.text
+
+    def fail(_fd):
+        raise OSError("injected data flush failure")
+
+    monkeypatch.setattr("hsync_server.api.files.delta.apply.fsync", fail)
+    response = await _delta(client, url, target.name, old, b"replacement")
+    assert response.status_code == 500, response.text
+    assert target.read_bytes() == old
+    assert versions.get_version_store("deltaflush").base_hash(target.name) == _sha(old)
+    assert not list(root.glob("*.part"))
 
 
 @pytest.mark.parametrize("ack_lost", [False, True])

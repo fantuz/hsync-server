@@ -178,21 +178,38 @@ sequenceDiagram
    (`.part` suffix) alongside the target path. If the connection drops,
    the partial file preserves the received bytes.
 
-3. **On completion**, the partial file is atomically renamed to the target
-   filename. The SHA-256 hash is computed and stored in the cache.
+3. **On completion**, the hub verifies the file and commits its causal
+   version, clock floor, tombstone clearance and a publication receipt in
+   one SQLite transaction. It then renames the staged file into place and
+   updates the cache. Full uploads and reconstructed deltas use this path.
 
-4. **Cleanup**: Partial files left behind after a server restart are removed
-   during the next bucket scan. The client also cleans up its own partial
-   downloads at the start of each sync cycle.
+4. **After a process stops**, the next worker or server startup can finish
+   a committed rename. It rechecks the staged file, its digest and the
+   previous destination. An interrupted upload with an ordinary partial can
+   resume at the offset returned by the status endpoint.
 
 ### Resumable vs. restart
 
 - An upload is **resumable** if the partial file still exists on the server
-  and the client's `Content-Range` header matches the stored offset.
+  and the multipart `offset` field matches the stored offset.
 - An upload **restarts** if the file was deleted on the server, the partial
   file was cleaned up, or the client's local file hash changed since the
   partial upload began.
 
+### HTTP/1.1 measurements
+
+On an Ubuntu runner, six alternating pairs compared the original server and
+the recovery implementation over warm loopback TLS. Each batch uploaded
+48 files of 4 KiB with client journaling and compression disabled.
+
+| Workers | Original median | Recovery median |
+| ---: | ---: | ---: |
+| 1 | 314.3 ms | 307.2 ms |
+| 8 | 250.6 ms | 252.7 ms |
+
+After both hubs stopped, a fresh connection to each of 24 SQLite databases
+verified all 1,152 file hashes, version records and clock floors.
+[Benchmark run and all paired samples](https://github.com/fantuz/hsync-server/actions/runs/46359138236/job/141650060750)
 
 ## Health and monitoring
 
