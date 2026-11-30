@@ -10,18 +10,19 @@ import stat
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path, PurePosixPath
+from unicodedata import normalize
 from uuid import uuid4
 
 from hsync_common.hashing import compute_sha256
 from hsync_common.models.file import invalidate_sha256_cache
-from hsync_common.models.sqlstore import StateDb, get_state_db
+from hsync_common.models.sqlstore import StateDb
 from hsync_common.models.tombstone import tombstone_key
 from hsync_common.path_validation import is_valid_bucket_name, resolve_within
 from loguru import logger as log
 
 from hsync_server.config import get_state_db_path
 from hsync_server.hashes import set_sha256_hash
-from hsync_server.store_registry import bucket_transaction
+from hsync_server.store_registry import bucket_transaction, worker_state_db
 from hsync_server.tombstones import forget_tombstone_store, get_tombstone_store, tombstone_lock
 from hsync_server.versions import forget_version_store, get_version_store, version_lock
 
@@ -36,12 +37,15 @@ _finished: dict[tuple[Path, str], str] = {}
 _HAS_TABLE = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_publish'"
 
 
+def _file_id(item: os.stat_result) -> str:
+    return f"{item.st_dev}:{item.st_ino}:{item.st_mode}:{item.st_size}:{item.st_mtime_ns}"
+
+
 def _identity(path: Path) -> str | None:
     try:
-        item = path.lstat()
+        return _file_id(path.lstat())
     except FileNotFoundError:
         return None
-    return f"{item.st_dev}:{item.st_ino}:{item.st_mode}:{item.st_size}:{item.st_mtime_ns}"
 
 
 def _staging_path(target: Path, token: str) -> Path:
@@ -66,10 +70,19 @@ def _reserve(db: StateDb) -> Iterator[None]:
             db.rollback()
 
 
-def _target(root: str, relpath: str) -> Path:
+def _target(root: str, relpath: str, token: str) -> Path | None:
     resolved = resolve_within(root, relpath, resolve_final=False)
-    if resolved is None:
-        raise OSError("Cannot recover publication outside its bucket")
+    if resolved is None or not Path(resolved).parent.is_dir():
+        # A consumed receipt may outlive the directory that contained this
+        # upload. Never follow a replacement directory symlink out of the
+        # bucket. Look for a moved, still-unpublished stage only in this rare
+        # case, before deciding that the old receipt is harmless.
+        name = _staging_path(Path("destination"), token).name
+        for directory, dirs, files in os.walk(root, followlinks=False):
+            dirs[:] = [d for d in dirs if not os.path.isjunction(os.path.join(directory, d))]
+            if name in files:
+                raise OSError("Staging directory changed during publication recovery")
+        return None
     # The upload directory is normalized by resolve_within. Its validated leaf
     # keeps the spelling supplied by the multipart upload, including NFD names.
     return Path(resolved).with_name(PurePosixPath(relpath).name)
@@ -85,16 +98,19 @@ def _promote(stage: Path, target: Path, previous: str | None, digest: str) -> No
 
 def _settle(db: StateDb, bucket: str, root: str, row: sqlite3.Row) -> None:
     """Only promote this receipt's inode, over its original destination generation."""
-    target = _target(root, row["path"])
+    target = _target(root, row["path"], row["token"])
+    if target is None:
+        return
     stage = _staging_path(target, row["token"])
-    identity = _identity(stage)
-    if identity is None:
+    try:
+        item = stage.lstat()
+    except FileNotFoundError:
         # Success consumes the private name. A later delete or rename must stand.
         return
-    if identity != row["identity"] or not stat.S_ISREG(stage.lstat().st_mode):
+    if _file_id(item) != row["identity"] or not stat.S_ISREG(item.st_mode):
         raise OSError("Staging file identity changed during recovery")
     folder = db.ensure_bucket_id(bucket)
-    key = tombstone_key(row["path"])
+    key = tombstone_key(normalize("NFC", row["path"]))
     version = db.conn.execute(
         "SELECT base_hash, version_id FROM versions WHERE folder_id=? AND key=?",
         (folder, key),
@@ -115,15 +131,15 @@ def retry_pending_publish(bucket: str, root: str, *, startup: bool = False) -> N
     path = get_state_db_path(bucket)
     if not Path(path).is_file():
         return
-    db = get_state_db(path)
+    db = worker_state_db(path)
     with tombstone_lock(bucket), version_lock(bucket), db._lock:
         if not db.conn.execute(_HAS_TABLE).fetchone():
             return
         row = _row(db, bucket)
         if row is None or (not startup and _finished.get((db.db_path, bucket)) == row["token"]):
             return
-        stage = _staging_path(_target(root, row["path"]), row["token"])
-        if stage.exists():
+        target = _target(root, row["path"], row["token"])
+        if target is not None and _staging_path(target, row["token"]).exists():
             # All workers re-read the receipt under the same reservation before
             # consuming a stage. A completed rename only needs a read.
             with _reserve(db):
@@ -149,7 +165,14 @@ def publish_file(
     """Commit the version and a redo receipt before consuming the verified staging file."""
     target = Path(target_name).absolute()
     source = Path(source_name).absolute()
-    rel = target.relative_to(Path(root).absolute()).as_posix()
+    bucket_dir = Path(root).absolute()
+    try:
+        rel = target.relative_to(bucket_dir).as_posix()
+    except ValueError:
+        # resolve_within returns a physical parent even when the configured
+        # buckets directory itself is a symlink.
+        rel = target.relative_to(bucket_dir.resolve()).as_posix()
+    causal_path = normalize("NFC", rel)
     if source.parent != target.parent or source == target:
         raise OSError("Publication requires a same-directory staging file")
     token = uuid4().hex
@@ -168,15 +191,16 @@ def publish_file(
                     _settle(db, bucket, root, previous)
                 os.replace(source, stage)
                 parked = True
-                identity = _identity(stage)
-                if identity is None or not stat.S_ISREG(stage.lstat().st_mode):
+                item = stage.lstat()
+                if not stat.S_ISREG(item.st_mode):
                     raise OSError("Publication staging file is unavailable")
+                identity = _file_id(item)
                 staged = versions.stage_record(
-                    rel, digest, vclock, version_id, origin_cid, corrected_mtime
+                    causal_path, digest, vclock, version_id, origin_cid, corrected_mtime
                 )
-                entry = staged.get(rel)
+                entry = staged.get(causal_path)
                 assert entry is not None and versions.folder_id is not None
-                db.delete_tombstones(versions.folder_id, [tombstone_key(rel)])
+                db.delete_tombstones(versions.folder_id, [tombstone_key(causal_path)])
                 old = _identity(target)
                 db.conn.execute(
                     "INSERT OR REPLACE INTO pending_publish VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -190,7 +214,7 @@ def publish_file(
                     if stage.exists():
                         _promote(stage, target, old, digest)
                     versions.adopt(staged)
-                    tombstones.forget_committed(rel)
+                    tombstones.forget_committed(causal_path)
                     _finished[(db.db_path, bucket)] = token
                 else:
                     forget_version_store(bucket)
@@ -218,7 +242,7 @@ def discard_orphan_stage(buckets_root: str, filename: str) -> None:
     path = get_state_db_path(bucket)
     if not Path(path).is_file():
         return
-    db = get_state_db(path)
+    db = worker_state_db(path)
     with _reserve(db):
         row = _row(db, bucket) if db.conn.execute(_HAS_TABLE).fetchone() else None
         if row is None or row["token"] != match[1]:
@@ -240,15 +264,18 @@ def recover_publications(buckets_root: str) -> None:
         path = Path(get_state_db_path(directory.name))
         if not path.is_file():
             continue
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
-            if not reader.execute(_HAS_TABLE).fetchone():
-                continue
-            row = reader.execute(
-                "SELECT path, token FROM pending_publish WHERE bucket=?", (directory.name,)
-            ).fetchone()
-            if row is None or not _staging_path(_target(str(directory), row[0]), row[1]).exists():
-                continue
         try:
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
+                if not reader.execute(_HAS_TABLE).fetchone():
+                    continue
+                row = reader.execute(
+                    "SELECT path, token FROM pending_publish WHERE bucket=?", (directory.name,)
+                ).fetchone()
+                if row is None:
+                    continue
+                target = _target(str(directory), row[0], row[1])
+                if target is None or not _staging_path(target, row[1]).exists():
+                    continue
             retry_pending_publish(directory.name, str(directory), startup=True)
         except (OSError, sqlite3.Error):
             log.exception(f"Could not recover publication in bucket {directory.name}")

@@ -3,13 +3,14 @@
 
 import hashlib
 import json
+import os
 import sqlite3
 from pathlib import Path
 
 import pytest
 from hsync_common.models.sqlstore import reset_state_db_cache
 
-from hsync_server import publish_state, tombstones, versions
+from hsync_server import publish_state, store_registry, tombstones, versions
 from hsync_server.hashes import set_sha256_hashes
 
 CID = "TestClientX1234567890"
@@ -168,6 +169,25 @@ def test_one_commit_for_version_tombstone_and_receipt(tmp_path):
     assert db.conn.execute("PRAGMA synchronous").fetchone()[0] == 2
 
 
+def test_inherited_stores_rebind_to_the_same_worker_database(tmp_path, monkeypatch):
+    root = tmp_path / "workers"
+    root.mkdir()
+    target = root / "file"
+    source = root / "file.part"
+    versions.get_version_store("workers")
+    tombstones.get_tombstone_store("workers")
+    old_pid = os.getpid() + 1
+    monkeypatch.setattr(store_registry, "_db_pid", old_pid)
+    monkeypatch.setattr(versions._registry, "_pid", old_pid)
+    monkeypatch.setattr(tombstones._registry, "_pid", old_pid)
+    source.write_bytes(b"body")
+    publish_state.publish_file(
+        "workers", str(root), str(target), str(source), _sha(b"body"), {CID: 7}, "v7", CID, 0
+    )
+    assert versions.get_version_store("workers").base_hash(target.name) == _sha(b"body")
+    assert target.read_bytes() == b"body"
+
+
 def test_preload_reclaims_only_unreferenced_reserved_stages(tmp_path):
     root = tmp_path / "cleanup"
     root.mkdir()
@@ -179,6 +199,107 @@ def test_preload_reclaims_only_unreferenced_reserved_stages(tmp_path):
     set_sha256_hashes(str(tmp_path))
     assert not orphan.exists()
     assert other.read_bytes() == b"unrelated"
+
+
+def test_recovery_preserves_leaf_spelling_and_canonical_state_key(tmp_path, monkeypatch):
+    root = tmp_path / "unicode"
+    root.mkdir()
+    # Decomposed UTF-8 is a different physical leaf on some filesystems. Wire
+    # version/tombstone keys always use the NFC spelling.
+    target = root / "cafe\u0301"
+    source = root / "record.part"
+    source.write_bytes(b"fresh")
+    tombstones.record_deletion("unicode", str(root), str(target), origin_cid=CID)
+
+    def fail(*args):
+        raise OSError("pause before rename")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(publish_state, "_promote", fail)
+        with pytest.raises(OSError):
+            publish_state.publish_file(
+                "unicode",
+                str(root),
+                str(target),
+                str(source),
+                _sha(b"fresh"),
+                {CID: 2},
+                "v2",
+                CID,
+                0,
+            )
+    publish_state.recover_publications(str(tmp_path))
+    assert target.read_bytes() == b"fresh"
+    assert versions.get_version_store("unicode").base_hash("caf\u00e9") == _sha(b"fresh")
+    assert tombstones.get_tombstone_store("unicode").get("caf\u00e9") is None
+
+
+def test_configured_symlink_root_and_consumed_receipt(tmp_path):
+    physical = tmp_path / "physical"
+    nested = physical / "archive" / "dir"
+    nested.mkdir(parents=True)
+    alias = tmp_path / "configured"
+    try:
+        alias.symlink_to(physical, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks unavailable: {exc}")
+    target = nested / "file"
+    source = nested / "file.part"
+    source.write_bytes(b"fresh")
+    publish_state.publish_file(
+        "archive",
+        str(alias / "archive"),
+        str(target),
+        str(source),
+        _sha(b"fresh"),
+        {CID: 2},
+        "v2",
+        CID,
+        0,
+    )
+    assert target.read_bytes() == b"fresh"
+    nested.rename(nested.with_name("moved"))
+    nested.symlink_to(tmp_path, target_is_directory=True)
+    publish_state.recover_publications(str(alias))
+    publish_state.retry_pending_publish("archive", str(alias / "archive"), startup=True)
+    assert (nested.with_name("moved") / "file").read_bytes() == b"fresh"
+
+
+@pytest.mark.parametrize("changed", ["destination", "stage"])
+def test_recovery_preserves_changed_destination_and_staged_evidence(tmp_path, monkeypatch, changed):
+    root = tmp_path / "guard"
+    root.mkdir()
+    target = root / "file"
+    source = root / "file.part"
+    target.write_bytes(b"base")
+    source.write_bytes(b"verified")
+
+    def fail(*args):
+        raise OSError("pause before rename")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(publish_state, "_promote", fail)
+        with pytest.raises(OSError):
+            publish_state.publish_file(
+                "guard",
+                str(root),
+                str(target),
+                str(source),
+                _sha(b"verified"),
+                {CID: 1},
+                "v1",
+                CID,
+                0,
+            )
+    (parked,) = root.glob(".hsync-publish-*.part.part")
+    if changed == "destination":
+        target.write_bytes(b"independent edit")
+    else:
+        parked.write_bytes(b"changed staged data")
+    with pytest.raises(OSError):
+        publish_state.retry_pending_publish("guard", str(root))
+    assert target.read_bytes() == (b"independent edit" if changed == "destination" else b"base")
+    assert parked.is_file()
 
 
 @pytest.mark.asyncio

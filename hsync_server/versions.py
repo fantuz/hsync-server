@@ -63,6 +63,7 @@ class BucketVersionStore(SyncStateStore):
     ) -> SyncStateStore:
         """Write one row on the caller's reserved transaction without altering the live cache."""
         staged = SyncStateStore(self.db_path, self.folder_id, canonical_path=self.canonical_path)
+        staged._db = self.database
         staged.record(
             relpath,
             base_hash=base_hash,

@@ -404,6 +404,8 @@ the pending rename at startup or on the next authorized bucket request. Recovery
 checks the staged file's SHA-256 and the previous destination's identity. An
 independent change to the destination leaves the staged file available for
 inspection and blocks recovery in that bucket.
+The hub can recover a stopped worker. Surviving host power loss also depends
+on the filesystem persisting the staging and final directory entries.
 
 ### Tombstones
 

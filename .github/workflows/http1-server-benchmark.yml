@@ -1,0 +1,63 @@
+name: Paired HTTP/1.1 server benchmark
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/http1-server-benchmark.yml"
+      - ".github/scripts/paired_http1_upload.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: paired-http1-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the server under review
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: hsync-server
+          persist-credentials: false
+      - name: Check out the server baseline
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: hsync-server-main
+          persist-credentials: false
+      - name: Check out the original upload benchmark and client
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: fantuz/hsync-client
+          ref: 5f15b0395981a33590f783b6d383998f91e60be6
+          path: hsync-client
+          persist-credentials: false
+      - name: Check out the shared library
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: albertsdk/hsync-common
+          ref: b7dda2caf124322a3d65c97505efca17c2eadd12
+          path: hsync-common
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the original benchmark dependencies
+        working-directory: hsync-client
+        run: |
+          pipx install poetry==2.4.1
+          poetry env use python
+          poetry install --with blackbox --no-interaction
+      - name: Measure both checkouts on the same runner
+        working-directory: hsync-client
+        run: |
+          findmnt --target "${RUNNER_TEMP}" -o TARGET,FSTYPE,OPTIONS
+          poetry run python -c 'import importlib.metadata as m, platform, sqlite3; print(platform.platform(), platform.python_version(), sqlite3.sqlite_version, {p: m.version(p) for p in ("hypercorn","requests","urllib3")})'
+          poetry run python ../hsync-server/.github/scripts/paired_http1_upload.py \
+            --main ../hsync-server-main --candidate ../hsync-server \
+            --client . --common ../hsync-common
