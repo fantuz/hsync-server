@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 
 from hsync_server import maintenance
+from hsync_server.constants import BACKUP_SUFFIX
+from hsync_server.transfer_paths import transfer_sidecar
 
 
 def _touch(path: Path, mtime: float) -> None:
@@ -145,3 +147,18 @@ def test_backup_sweep_can_be_restricted_to_one_bucket(tmp_path):
         buckets_root=root, bucket="a", older_than_s=0, now=moment + 1
     ) == [root / "a" / "keep.txt.backup"]
     assert (root / "b" / "keep.txt.backup").exists()
+
+
+def test_compact_backup_pruned_only_while_primary_exists(tmp_path):
+    primary = tmp_path / "bucket" / ("a" * 255)
+    backup = Path(transfer_sidecar(primary, BACKUP_SUFFIX))
+    _touch(backup, 1)
+    assert maintenance.prune_orphaned_backups(buckets_root=tmp_path, older_than_s=0) == []
+    assert backup.exists()
+    _touch(primary, 2)
+    assert maintenance.prune_orphaned_backups(
+        buckets_root=tmp_path, older_than_s=0, dry_run=True
+    ) == [backup]
+    assert backup.exists()
+    assert maintenance.prune_orphaned_backups(buckets_root=tmp_path, older_than_s=0) == [backup]
+    assert primary.exists() and not backup.exists()

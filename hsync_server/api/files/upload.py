@@ -85,6 +85,7 @@ from hsync_server.tombstones import (
     deletion_marker_snapshot,
     destination_mutation_since,
 )
+from hsync_server.transfer_paths import transfer_sidecar
 
 from .permissions import apply_metadata_to_existing_file
 from .version_publish import record_published_version
@@ -776,7 +777,7 @@ async def upload_file(
         dest_existed = Path(file_location).exists()
         dest_marker = deletion_marker_snapshot(bucket, bucket_root, file_location)
 
-        partial_file_path = f"{file_location}{PARTIAL_DOWNLOAD_SUFFIX}"
+        partial_file_path = transfer_sidecar(file_location, PARTIAL_DOWNLOAD_SUFFIX)
 
         # Skip upload if identical file already exists (same SHA-256). A
         # permission-only change (chmod) reuses this branch: the content is
@@ -803,7 +804,7 @@ async def upload_file(
 
         # This ensures readers can still access the complete original file
         # while the new version is being uploaded
-        backup_path = f"{file_location}{BACKUP_SUFFIX}"
+        backup_path = transfer_sidecar(file_location, BACKUP_SUFFIX)
         if Path(file_location).exists():
             # Preserve the content this publish replaces (ADR-0057) while it is
             # still the current one: the ``.backup`` snapshot below only lives

@@ -162,6 +162,7 @@ modification time, 0 ⇒ unknown ⇒ hash fallback). Behavior:
   client's body, and answers `202` with the **true** offset
   (`hsync_server/api/files/upload.py::_resync_upload_response`, mirroring the P2P master):
   the client re-probes `upload-status` and resumes (or restarts).
+- **Full-length filenames**: `hsync_server/transfer_paths.py::transfer_sidecar` keeps the original sibling name when it fits or already exists. Overflow artifacts use the filename digest, the transfer role and a reserved double `.part` suffix in the same directory. Status, upload, download fallback, delta, history and maintenance resolve the same paths. Backup pruning identifies compact snapshots from a surviving primary. `hsync_server/arbitration.py::conflicted_copy_name` bounds visible conflict-copy names and retains the shared conflict marker.
 - **Overwrite backup**: when the target already exists, its previous content is
   snapshotted to `<path>.backup` by `_backup_existing_file` (`hsync_server/api/files/upload.py::_backup_existing_file`) — a
   hard link (O(1), same inode) with a `copy2` fallback when the filesystem has

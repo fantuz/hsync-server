@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Upload, resume and overwrite files with names up to 255 UTF-8 bytes without exceeding the filesystem limit for temporary files.
 - `DELETE …/files` prunes the directory the deletion emptied (and its emptied
   ancestors) instead of keeping it as an intentional empty folder, so a folder a
   peer deleted no longer comes back while its files stay deleted.

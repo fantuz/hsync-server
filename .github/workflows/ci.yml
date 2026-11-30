@@ -23,7 +23,8 @@ jobs:
       matrix:
         python-version: ["3.12", "3.13", "3.14"]
     steps:
-      - name: Checkout hsync-server
+      - &checkout-server
+        name: Checkout hsync-server
         uses: actions/checkout@v7.0.1
         with:
           path: hsync-server
@@ -31,7 +32,8 @@ jobs:
       # Path dependency: ../hsync-common must sit next to this repo.
       # hsync-common is a private repo, so the default GITHUB_TOKEN cannot read
       # it; authenticate with a PAT stored in the HSYNC_COMMON_PAT secret.
-      - name: Checkout hsync-common
+      - &checkout-common
+        name: Checkout hsync-common
         uses: actions/checkout@v7.0.1
         with:
           repository: albertsdk/hsync-common
@@ -50,10 +52,12 @@ jobs:
         working-directory: hsync-server
         run: python ../hsync-common/scripts/dev/check_doc_links.py .
 
-      - name: Install Poetry
+      - &install-poetry
+        name: Install Poetry
         run: pipx install poetry==2.4.1
 
-      - name: Install dependencies
+      - &install-dependencies
+        name: Install dependencies
         working-directory: hsync-server
         run: poetry install --no-interaction
 
@@ -68,3 +72,27 @@ jobs:
       - name: Tests
         working-directory: hsync-server
         run: poetry run pytest -q --ignore-glob='*test_bb*'
+
+  live-transfer:
+    name: Live upload, resume and download
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - *checkout-server
+      - *checkout-common
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+      - *install-poetry
+      - *install-dependencies
+      - name: Verify full-length filenames over HTTP
+        working-directory: hsync-server
+        env:
+          HSYNC_BB_SERVER: "1"
+        run: >-
+          poetry run pytest -q
+          tests/test_bb_file_upload.py::TestUploadFilesystemPathLimits::test_round_trip_at_component_limit
+          tests/test_bb_file_upload.py::TestUploadResumable::test_partial_then_status_then_resume_completes

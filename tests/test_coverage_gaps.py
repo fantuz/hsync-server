@@ -31,6 +31,8 @@ from hsync_server.api.file_utils import (
     is_sentinel_file,
     update_file_timestamp,
 )
+from hsync_server.constants import BACKUP_SUFFIX
+from hsync_server.transfer_paths import transfer_sidecar
 from tests.conftest import TEST_TOKEN
 
 # ---------------------------------------------------------------------------
@@ -396,18 +398,19 @@ class TestDownloadCoverageGaps:
         assert response.status_code == 200
         assert response.content == b"current content"
 
+    @pytest.mark.parametrize("filename", ["f.txt", "f" * 255], ids=["short", "limit"])
     @pytest.mark.asyncio
     async def test_download_falls_back_to_backup_when_primary_missing(
-        self, client: AsyncClient, temp_buckets_dir: str
+        self, client: AsyncClient, temp_buckets_dir: str, filename: str
     ):
         """A missing primary falls back to the .backup snapshot."""
         bucket_path = os.path.join(temp_buckets_dir, "dlbackup2")
         os.makedirs(bucket_path)
-        with open(os.path.join(bucket_path, "f.txt.backup"), "w") as f:
+        with open(transfer_sidecar(os.path.join(bucket_path, filename), BACKUP_SUFFIX), "w") as f:
             f.write("backup content")
 
         response = await client.get(
-            "/api/v1/buckets/dlbackup2/files/download", params={"filename": "f.txt"}
+            "/api/v1/buckets/dlbackup2/files/download", params={"filename": filename}
         )
         assert response.status_code == 200
         assert response.content == b"backup content"

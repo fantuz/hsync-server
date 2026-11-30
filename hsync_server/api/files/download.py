@@ -39,6 +39,7 @@ from hsync_server.exceptions import InvalidPathError
 from hsync_server.hashes import get_sha256_hash
 from hsync_server.rate_limiter import RATE_LIMIT_DOWNLOAD, limiter
 from hsync_server.routers import auth_router
+from hsync_server.transfer_paths import transfer_sidecar
 
 
 @auth_router.get(rest_bucket_template(REST_FILES_DOWNLOAD_SUFFIX))
@@ -94,7 +95,7 @@ async def download_file(
     # backup was a TOCTOU: the uploader could remove it between the existence
     # check and the stat / checksum / response, turning a benign concurrent
     # overwrite into a 500.
-    backup_file = f"{file}{BACKUP_SUFFIX}"
+    backup_file = transfer_sidecar(file, BACKUP_SUFFIX)
 
     # Single stat in a worker thread replaces isfile() + stat() (two
     # filesystem lookups). os.path.isfile semantics are preserved exactly:

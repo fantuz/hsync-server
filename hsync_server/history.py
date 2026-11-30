@@ -26,7 +26,12 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from hsync_common.constants import HISTORY_DIRNAME, HISTORY_ENTRY_FILENAME, HISTORY_REASONS
+from hsync_common.constants import (
+    HISTORY_DIRNAME,
+    HISTORY_ENTRY_FILENAME,
+    HISTORY_REASONS,
+    PARTIAL_DOWNLOAD_SUFFIX,
+)
 from hsync_common.defaults import HISTORY_RETENTION_DAYS_DEFAULT
 from hsync_common.models.file import File as LocalFile
 from hsync_common.models.history import (
@@ -41,6 +46,7 @@ from hsync_common.models.trash import is_safe_relpath
 from loguru import logger as log
 
 from hsync_server.config import get_state_dir
+from hsync_server.transfer_paths import transfer_sidecar
 
 __all__ = [
     "HistoryItem",
@@ -144,7 +150,7 @@ def capture_file(
             os.link(src, payload)
         except OSError:
             # Another volume (or a filesystem without links): copy the bytes.
-            partial = payload.with_name(payload.name + ".part")
+            partial = transfer_sidecar(payload, PARTIAL_DOWNLOAD_SUFFIX)
             shutil.copy2(src, partial)
             os.replace(partial, payload)
     except (OSError, ValueError):

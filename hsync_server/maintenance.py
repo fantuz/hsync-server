@@ -44,6 +44,7 @@ from hsync_server.hashes import set_sha256_hash
 from hsync_server.history import capture_file
 from hsync_server.history import entry as history_entry
 from hsync_server.tombstones import clear_deletion, deletion_vclock, record_path_deletion
+from hsync_server.transfer_paths import needs_compact_name, transfer_sidecar
 from hsync_server.versions import (
     clear_version,
     get_server_cid,
@@ -112,7 +113,7 @@ def _copy_payload(payload: Path, destination: Path) -> None:
     never sees a half-written restore, and a crash leaves the transient artifact
     rather than a truncated destination.
     """
-    partial = destination.with_name(destination.name + PARTIAL_DOWNLOAD_SUFFIX)
+    partial = Path(transfer_sidecar(destination, PARTIAL_DOWNLOAD_SUFFIX))
     try:
         with payload.open("rb") as reader, partial.open("wb") as writer:
             shutil.copyfileobj(reader, writer, length=1024 * 1024)
@@ -258,7 +259,7 @@ def restore_entry(
 
 def cleanup_deleted_path(abs_path: str, *, bucket_dir: str) -> None:
     """Drop the ``.backup`` snapshot and prune the directory the delete vacated."""
-    backup_file = f"{abs_path}{BACKUP_SUFFIX}"
+    backup_file = transfer_sidecar(abs_path, BACKUP_SUFFIX)
     if Path(backup_file).exists():
         os.remove(backup_file)
         log.info(f'{ActionLabel.DELETE} Backup file: "{backup_file}" deleted successfully')
@@ -352,13 +353,20 @@ def prune_orphaned_backups(
     moment = time.time() if now is None else now
     cutoff = moment - older_than_s
     removed: list[Path] = []
-    for _bucket, path in _iter_bucket_files(buckets_root, bucket):
-        filename = path.name
-        if not filename.endswith(BACKUP_SUFFIX):
+    for _bucket, entry in _iter_bucket_files(buckets_root, bucket):
+        filename = entry.name
+        if filename.endswith(BACKUP_SUFFIX) and filename != BACKUP_SUFFIX:
+            path = entry
+            primary = path.with_name(filename[: -len(BACKUP_SUFFIX)])
+        elif needs_compact_name(filename, BACKUP_SUFFIX):
+            # Only a surviving primary can identify a compact snapshot for pruning.
+            primary = entry
+            path = Path(transfer_sidecar(primary, BACKUP_SUFFIX))
+            if path.name.endswith(BACKUP_SUFFIX):
+                continue  # The legacy snapshot is visited in its own right.
+        else:
             continue
-        if not path.with_name(filename[: -len(BACKUP_SUFFIX)]).exists():
-            continue
-        if not _is_stale_regular(path, cutoff):
+        if not _is_stale_regular(path, cutoff) or not primary.exists():
             continue
         if not dry_run:
             try:

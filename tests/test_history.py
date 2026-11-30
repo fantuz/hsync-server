@@ -126,6 +126,26 @@ def test_capture_preserves_the_bytes_and_a_valid_record(state_dir, bucket_dir) -
     assert source.exists()
 
 
+def test_long_name_copied_to_history_and_restored_without_hardlinks(
+    state_dir, bucket_dir, monkeypatch
+):
+    def unsupported_link(*args):
+        raise OSError("hard links unavailable")
+
+    monkeypatch.setattr(history_mod.os, "link", unsupported_link)
+    source = _write(bucket_dir / ("界" * 85), b"archived")
+    entry_id = history_mod.capture_file(
+        "photos", str(source), bucket_dir=str(bucket_dir), reason=HISTORY_REASON_OVERWRITE
+    )
+    assert entry_id is not None
+    source.unlink()
+    assert (
+        maintenance.restore_entry("photos", entry_id, bucket_dir=str(bucket_dir)).status
+        == maintenance.RestoreStatus.RESTORED
+    )
+    assert source.read_bytes() == b"archived"
+
+
 def test_a_captured_file_survives_its_own_deletion(state_dir, bucket_dir) -> None:
     """The whole point: the bytes outlive the unlink that follows the capture."""
     source = _write(bucket_dir / "keep.txt", b"payload")

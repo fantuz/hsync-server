@@ -296,7 +296,10 @@ corrected_mtime=1737072000
 > trailing dot or space, a reserved name such as `CON`, or a name longer than
 > 255 bytes is refused with `400`
 > (`HSYNC-1007`). The server never renames an upload — a renamed copy would
-> disagree with the sender's. Compressed uploads (`compressed=true`) must
+> disagree with the sender's. Uploads and resumes can use the full 255 UTF-8 bytes
+> per filename. Temporary files do not reduce this limit.
+> When a conflict marker would exceed the limit, the server uses a digest for
+> the conflict copy's stem and keeps its extension if it fits. Compressed uploads (`compressed=true`) must
 > declare the real file `size` and are capped at it when decompressed.
 
 **Response (201 Created):**

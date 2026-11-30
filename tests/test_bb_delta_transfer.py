@@ -124,13 +124,20 @@ class TestDeltaNegative:
 class TestDeltaApplyHappy:
     """POST /api/v1/buckets/{bucket}/files/delta/apply — upload-side delta."""
 
+    @pytest.mark.parametrize("at_limit", [False, True], ids=["short", "limit"])
     def test_delta_apply_reconstructs_file_from_base(
-        self, bb_upload, bb_http: httpx.Client, bb_bucket: str, bb_sample, tmp_path: Path
+        self,
+        bb_upload,
+        bb_http: httpx.Client,
+        bb_bucket: str,
+        bb_sample,
+        tmp_path: Path,
+        at_limit: bool,
     ):
         # Given a base file (v1) already on the server, and a newer version (v2)
         # that differs by one block
         s = bb_sample(suffix=".bin", prefix="apply", size=0)
-        filename = s.name
+        filename = "d" * 251 + ".bin" if at_limit else s.name
         v1 = b"".join(bytes([i]) * 4096 for i in range(5))
         v2 = v1[:4096] + bytes([255]) * 4096 + v1[8192:]
         bb_upload(bb_http, bb_bucket, filename, v1, sha256sum=_sha(v1))

@@ -107,6 +107,7 @@ from hsync_server.tombstones import (
     deletion_marker_snapshot,
     destination_mutation_since,
 )
+from hsync_server.transfer_paths import transfer_sidecar
 
 
 def _unprocessable(detail: str, **extra: Any) -> JSONResponse:
@@ -464,7 +465,7 @@ async def delta_apply(
             # 3. Rebuild into a .delta.part sibling, verifying hash and size in
             # the shared helper (one implementation for server, LAN master and
             # client download).
-            part_path = f"{file_location}{PARTIAL_DELTA_SUFFIX}"
+            part_path = transfer_sidecar(file_location, PARTIAL_DELTA_SUFFIX)
 
             rebuild_start = time.time()
 
