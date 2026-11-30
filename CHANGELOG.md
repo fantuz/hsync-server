@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Commit each uploaded file's causal version and clock floor in one SQLite transaction.
 - Upload arbitration orders concurrent uploads by the advertised corrected mtimes
   (a fixed one-second guard; content identity within it). The receiver's own clock
   trust never gates it: a host that cannot vouch for its clock already advertises

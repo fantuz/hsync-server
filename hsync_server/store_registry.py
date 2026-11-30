@@ -21,11 +21,21 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
-from hsync_common.models.sqlstore import get_state_db, reset_state_db_cache
+from hsync_common.models.sqlstore import StateDb, get_state_db, reset_state_db_cache
 
 from hsync_server.config import get_state_db_path
+
+
+@contextmanager
+def bucket_transaction(db: StateDb) -> Iterator[None]:
+    """Require a reserved write transaction even when BEGIN encounters contention."""
+    with db.transaction():
+        if not db.conn.in_transaction:
+            raise OSError("Could not reserve the bucket metadata transaction")
+        yield
 
 
 def bucket_state_identity(bucket: str) -> tuple[str, str]:

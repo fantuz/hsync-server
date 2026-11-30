@@ -23,7 +23,7 @@ process-local state and the installation SQLite store.
 | Delta literal-payload tokens `delta_token_store` | `api/files/delta/tokens.py` | process memory (`RLock`-guarded) + payload temp files | none (TTL-reaped) |
 | Per-bucket WS pools | `hsync_server/api/connection_manager.py::bucket_manager` | process memory | none (live connections) |
 | Tombstone stores (per bucket) | `tombstones.py` cache | process memory + SQLite | per-bucket DB `server/<bucket>.db` (`tombstones` table) |
-| Version stores (per bucket) | `versions.py` cache | process memory + SQLite | per-bucket DB `server/<bucket>.db` (`versions` table) |
+| Version stores (per bucket) | `hsync_server/versions.py::BucketVersionStore.record_committed` | process memory + SQLite | The uploader's clock floor, folder registration and version row commit together. Listing and arbitration readers receive the staged entry after commit. |
 | Accounts + membership | `auth_store/` | SQLite | global `server/auth.db` (`clients`, `bucket_members` tables) |
 
 The SHA-256 cache maps `sha256(filepath) -> (file_sha256, mtime_ns, ctime_ns, size)`: a

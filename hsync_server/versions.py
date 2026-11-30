@@ -34,7 +34,7 @@ from hsync_common.models.version import FileVersion, SyncStateStore, VersionInfo
 
 from hsync_server.config import get_state_dir
 from hsync_server.constants import mint_alnum_id
-from hsync_server.store_registry import PerBucketStores, bucket_state_identity
+from hsync_server.store_registry import PerBucketStores, bucket_state_identity, bucket_transaction
 
 __all__ = [
     "clear_version",
@@ -49,9 +49,40 @@ __all__ = [
     "version_lock",
 ]
 
+class BucketVersionStore(SyncStateStore):
+    def record_committed(
+        self,
+        relpath: str,
+        base_hash: str,
+        vclock: dict[str, int] | None,
+        version_id: str | None,
+        origin_cid: str | None,
+        corrected_mtime: int = 0,
+    ) -> None:
+        """Publish the new cache entry only after its clock floor and row commit."""
+        db = self._backend()
+        assert db is not None
+        staged = SyncStateStore(self.db_path, self.folder_id, canonical_path=self.canonical_path)
+        with bucket_transaction(db):
+            staged.record(
+                relpath,
+                base_hash=base_hash,
+                vclock=vclock,
+                version_id=version_id,
+                origin_cid=origin_cid,
+                corrected_mtime=corrected_mtime,
+            )
+            staged.save()
+        self._data.update(staged._data)
+        # A previous failed clear may still have queued a delete for this key.
+        self._deleted_keys.difference_update(staged._data)
+        self._dirty_keys.difference_update(staged._data)
+        self._dirty = bool(self._deleted_keys or self._dirty_keys)
+
+
 # Fork-safe, thread-safe per-bucket registry (shared scaffolding with
 # ``tombstones.py``; see ``store_registry.PerBucketStores``).
-_registry: PerBucketStores[SyncStateStore] = PerBucketStores()
+_registry: PerBucketStores[BucketVersionStore] = PerBucketStores()
 version_lock = _registry.lock
 
 _SERVER_CID_FILENAME = ".hsyncnodeid"
@@ -63,12 +94,12 @@ _server_cid: str | None = None
 _server_cid_lock = threading.Lock()
 
 
-def get_version_store(bucket: str) -> SyncStateStore:
+def get_version_store(bucket: str) -> BucketVersionStore:
     """Return the cached store for a bucket, loading it on first use."""
 
-    def _build() -> SyncStateStore:
+    def _build() -> BucketVersionStore:
         db_path, folder_id = bucket_state_identity(bucket)
-        store = SyncStateStore(
+        store = BucketVersionStore(
             db_path=db_path,
             folder_id=folder_id,
             canonical_path=f"bucket:{bucket}",
@@ -100,7 +131,7 @@ def record_version(
         return
     with _registry.lock(bucket):
         store = get_version_store(bucket)
-        store.record(
+        store.record_committed(
             relpath,
             base_hash=base_hash,
             vclock=vclock,
@@ -108,7 +139,6 @@ def record_version(
             origin_cid=origin_cid,
             corrected_mtime=corrected_mtime,
         )
-        store.save()
 
 
 def clear_version(bucket: str, bucket_dir: str, abs_path: str) -> None:
