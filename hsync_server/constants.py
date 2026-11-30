@@ -37,6 +37,16 @@ SYSTEM_CONFIG_FILE = "/etc/hsync-server/hsync-server.conf"
 
 
 # =============================================================================
+# Network Defaults
+# =============================================================================
+
+# Loopback by default (the PostgreSQL/MongoDB/Redis posture): exposing the API
+# on a routable interface is an explicit operator decision, taken with
+# ``HSYNC_HOST``/``--host`` and, for cleartext, ``HSYNC_ALLOW_PLAINTEXT``.
+DEFAULT_BIND_ADDRESS = "127.0.0.1"
+
+
+# =============================================================================
 # File Defaults
 # =============================================================================
 

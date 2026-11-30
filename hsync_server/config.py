@@ -32,6 +32,8 @@ from hsync_common.models.tombstone import TOMBSTONE_TTL_DAYS_DEFAULT
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from hsync_server.constants import DEFAULT_BIND_ADDRESS
+
 # =============================================================================
 # Constants
 # =============================================================================
@@ -100,6 +102,21 @@ class Settings(BaseSettings):
 
     # Server Configuration
     port: int = Field(default=SERVER_DEFAULT_PORT, ge=1, le=65535, description="Server port")
+    host: str = Field(
+        default=DEFAULT_BIND_ADDRESS,
+        description=(
+            "Bind address for HTTP/WS. Loopback by default: serving on a "
+            "routable interface is an explicit decision (--host overrides it)."
+        ),
+    )
+    allow_plaintext: bool = Field(
+        default=False,
+        description=(
+            "Serve HTTP/WS without TLS on a non-loopback address. Explicit "
+            "opt-in for a backend behind a TLS terminator: the API key and "
+            "payload then travel unencrypted on the network."
+        ),
+    )
     workers: int = Field(default=1, ge=1, description="Number of uvicorn workers")
     tz: str = Field(default="UTC", description="Timezone in IANA format")
     log_level: Literal["debug", "info", "warning", "error", "critical"] = Field(
@@ -302,6 +319,25 @@ class Settings(BaseSettings):
         except ValueError as exc:
             raise ValueError(f"HSYNC_MIN_FREE_DISK_SPACE: {exc}") from exc
 
+    @field_validator("host", mode="before")
+    @classmethod
+    def validate_host(cls, v: object) -> str:
+        """Accept a bare bind address: no scheme, no path, not empty.
+
+        ``HSYNC_HOST`` is handed to uvicorn as ``host``; a URL or a value with
+        a path would fail later with an opaque bind error, and an empty value
+        would bind nothing predictable.
+        """
+        text = str(v).strip() if v is not None else ""
+        if not text:
+            raise ValueError("HSYNC_HOST: expected a bind address such as 127.0.0.1 or 0.0.0.0")
+        if "://" in text or "/" in text:
+            raise ValueError(
+                "HSYNC_HOST: expected a bare address without a scheme or path "
+                "(set the port with HSYNC_PORT)"
+            )
+        return text
+
     @field_validator("log_level", mode="before")
     @classmethod
     def validate_log_level(cls, v: str) -> str:
@@ -395,6 +431,16 @@ def get_settings() -> Settings:
 def get_port() -> int:
     """Get server port from environment (late binding)."""
     return get_settings().port
+
+
+def get_host() -> str:
+    """Get the bind address from environment (late binding)."""
+    return get_settings().host
+
+
+def get_allow_plaintext() -> bool:
+    """Whether cleartext on a non-loopback bind was explicitly allowed."""
+    return get_settings().allow_plaintext
 
 
 def get_workers() -> int:

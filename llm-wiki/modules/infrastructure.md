@@ -15,6 +15,17 @@ helpers are thin wrappers over `hsync_common`; check there first (DRY, `AGENTS.m
   A bare non-zero number is rejected (it would be silently read as bytes), an
   empty value falls back to the shared default, and `0` disables the guard.
 - `load_env_file` (`hsync_server/config.py::load_env_file`) loads a dotenv before settings resolve.
+- Network exposure: `host` (`hsync_server/config.py::Settings.host`) defaults to
+  `DEFAULT_BIND_ADDRESS` (`hsync_server/constants.py::DEFAULT_BIND_ADDRESS`, loopback), so
+  the API is unreachable from the network until the operator binds a routable
+  interface (`HSYNC_HOST` or `--host`, resolved by
+  `hsync_server/__main__.py::_resolve_bind_host_port`). `allow_plaintext`
+  (`hsync_server/config.py::Settings.allow_plaintext`) gates the cleartext case:
+  `main()` refuses to start when TLS is off **and** the bind is not loopback
+  (`hsync_server/__main__.py::_is_loopback_host`) unless it is set — the only
+  sanctioned use is a backend whose sole reachable path is a TLS terminator.
+  The container image sets `HSYNC_HOST=0.0.0.0` for its own namespace; `docker.sh`
+  publishes the plaintext port on loopback only and passes the opt-in.
 - Packaged conffile: a frozen (`.deb`/`.rpm`) process loads
   `SYSTEM_CONFIG_FILE` (`hsync_server/constants.py::SYSTEM_CONFIG_FILE`) at startup
   through `_load_system_env_file` (`hsync_server/__main__.py::_load_system_env_file`),
@@ -33,7 +44,10 @@ helpers are thin wrappers over `hsync_common`; check there first (DRY, `AGENTS.m
   with an actionable CLI error before uvicorn starts, so the lifespan preload
   (`hsync_server/hashes.py::set_sha256_hashes`) is never reached with a bad path.
 - Typed accessors (used everywhere instead of touching `Settings` directly):
-  `get_port` (`hsync_server/config.py::get_port`), `get_workers` (`hsync_server/config.py::get_workers`),
+  `get_port` (`hsync_server/config.py::get_port`),
+  `get_host` (`hsync_server/config.py::get_host`) / `get_allow_plaintext`
+  (`hsync_server/config.py::get_allow_plaintext`),
+  `get_workers` (`hsync_server/config.py::get_workers`),
   `get_buckets_path` (`hsync_server/config.py::get_buckets_path`),
   `get_state_dir` (`hsync_server/config.py::get_state_dir`),
   `get_admin_key` (`hsync_server/config.py::get_admin_key`), `get_max_upload_size` (`hsync_server/config.py::get_max_upload_size`),

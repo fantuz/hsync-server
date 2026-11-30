@@ -2,10 +2,14 @@
 Integration tests for REST API endpoints.
 """
 
+import hashlib
+import io
 import os
 
 import pytest
 from httpx import AsyncClient
+
+from hsync_server import config as server_config
 
 
 class TestHealthEndpoint:
@@ -218,3 +222,55 @@ class TestAuthenticationRequired:
         ) as bad_client:
             response = await bad_client.get("/api/v1/buckets/test")
             assert response.status_code == 401
+
+
+class TestBucketQuotaEnforcement:
+    """The per-account cap covers both self-service creation paths."""
+
+    @pytest.mark.asyncio
+    async def test_create_bucket_keeps_the_documented_403_body(
+        self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The desktop probe reads the cap from this body: keep its shape."""
+        monkeypatch.setenv("HSYNC_MAX_BUCKETS_PER_ACCOUNT", "1")
+        server_config.get_settings.cache_clear()
+        assert (
+            await client.post("/api/v1/buckets", params={"bucket": "quotafirst"})
+        ).status_code == 201
+
+        response = await client.post("/api/v1/buckets", params={"bucket": "quotasecond"})
+
+        assert response.status_code == 403
+        body = response.json()
+        assert body["info"] == "Bucket quota exceeded for account"
+        assert body["bucket"] == "quotasecond"
+        assert body["max_buckets_per_account"] == 1
+
+    @pytest.mark.asyncio
+    async def test_upload_auto_create_cannot_exceed_the_cap(
+        self, client: AsyncClient, temp_buckets_dir: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A first upload must not slip a new bucket past the cap."""
+        monkeypatch.setenv("HSYNC_MAX_BUCKETS_PER_ACCOUNT", "1")
+        server_config.get_settings.cache_clear()
+        assert (
+            await client.post("/api/v1/buckets", params={"bucket": "uploadquota"})
+        ).status_code == 201
+        content = b"payload"
+
+        response = await client.post(
+            "/api/v1/buckets/uploadquota2/files",
+            files={"file": ("f.bin", io.BytesIO(content), "application/octet-stream")},
+            data={
+                "cid": "TestClientX1234567890",
+                "path": "",
+                "permissions": "644",
+                "sha256sum": hashlib.sha256(content).hexdigest(),
+            },
+        )
+
+        assert response.status_code == 403
+        body = response.json()
+        assert body["error"] == "HSYNC-3005"
+        assert body["details"] == {"bucket": "uploadquota2", "max_buckets_per_account": 1}
+        assert not os.path.isdir(os.path.join(temp_buckets_dir, "uploadquota2"))

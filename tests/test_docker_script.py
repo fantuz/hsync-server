@@ -16,6 +16,8 @@ def _base_env(tmp_path: Path, args_file: Path) -> dict[str, str]:
     for key in (
         "HSYNC_ADMIN_KEY",
         "HSYNC_PORT",
+        "HSYNC_HOST",
+        "HSYNC_ALLOW_PLAINTEXT",
         "HSYNC_LOG_LEVEL",
         "HSYNC_WORKERS",
         "HSYNC_TZ",
@@ -103,12 +105,31 @@ def test_start_uses_env_file_without_leaking_api_key_value(tmp_path: Path):
     assert "http://localhost:9999" in result.stdout
     assert "--env-file" in recorded
     assert str(env_file) in recorded
-    assert "9999:9999" in recorded
+    # TLS off: the port is published on loopback only, with the explicit
+    # cleartext opt-in the binary requires for a non-loopback bind.
+    assert "127.0.0.1:9999:9999" in recorded
+    assert "HSYNC_ALLOW_PLAINTEXT=true" in recorded
     # Bind mounts from the host data directory to the canonical paths.
     assert f"{tmp_path}/data/state:/project/state" in recorded
     assert f"{tmp_path}/data/buckets:/project/buckets" in recorded
     assert f"{tmp_path}/data/certs:/project/certs" in recorded
     assert not any(arg.startswith("HSYNC_ADMIN_KEY=") for arg in recorded)
+
+
+def test_start_with_tls_publishes_all_interfaces_without_the_opt_in(tmp_path: Path):
+    """TLS on: the port is published on the network and no opt-in is needed."""
+    env_file = tmp_path / "server.env"
+    env_file.write_text(
+        "HSYNC_ADMIN_KEY=test-placeholder-api-key-000000\nHSYNC_PORT=9443\nHSYNC_SSL_ENABLED=true\n"
+    )
+
+    result, recorded = _run_script(tmp_path, "start", "--env-file", str(env_file))
+
+    assert result.returncode == 0
+    assert "9443:9443" in recorded
+    assert "127.0.0.1:9443:9443" not in recorded
+    assert "HSYNC_ALLOW_PLAINTEXT=true" not in recorded
+    assert "https://localhost:9443" in result.stdout
 
 
 def test_start_passes_parent_api_key_by_name_only(tmp_path: Path):

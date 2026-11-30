@@ -1,4 +1,4 @@
-.TH HSYNC-SERVER 1 "2026-11-10" "hsync-server 1.2.0-rc.1" "User Commands"
+.TH HSYNC-SERVER 1 "2026-11-29" "hsync-server 1.2.0-rc.1" "User Commands"
 .SH NAME
 hsync-server \- HSYNC file synchronization server
 .SH SYNOPSIS
@@ -27,7 +27,11 @@ replaces it.
 Print the version and exit.
 .TP
 .BR \-\-host " " HOST
-Bind address, optionally with a port (HOST[:PORT]). Default: 0.0.0.0.
+Bind address, optionally with a port (HOST[:PORT]). Default: 127.0.0.1
+(loopback). Exposing the API on a routable interface is an explicit decision;
+a cleartext bind there is refused unless
+.B HSYNC_ALLOW_PLAINTEXT
+is enabled (only for a backend behind a TLS terminator).
 .TP
 .BR \-\-port " " PORT
 Listen on PORT (default 9753). Mutually exclusive with a port in
@@ -62,6 +66,14 @@ Colorize log output: auto (only on a terminal), always, never (default auto).
 .TP
 .B HSYNC_ADMIN_KEY
 Built-in admin secret (64 hex characters, optional).
+.TP
+.B HSYNC_HOST
+Bind address (default 127.0.0.1, loopback). Set 0.0.0.0 to serve the network.
+.TP
+.B HSYNC_ALLOW_PLAINTEXT
+Allow HTTP/WS without TLS on a non-loopback bind (default false). The server
+refuses that combination otherwise: enable it only when a TLS-terminating
+reverse proxy is the sole reachable path to the server.
 .TP
 .B HSYNC_PORT
 Listen port (default 9753). Clients connect over https:// only; the packaged

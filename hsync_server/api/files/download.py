@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from hsync_common.format import format_bytes, format_duration
 from hsync_common.hashing import compute_sha256_async
 from hsync_common.protocol.rest import REST_FILES_DOWNLOAD_SUFFIX, rest_bucket_template
+from hsync_common.transfer_paths import transfer_sidecar
 from loguru import logger as log
 
 from hsync_server.api.authz import check_bucket_access
@@ -39,7 +40,6 @@ from hsync_server.exceptions import InvalidPathError
 from hsync_server.hashes import get_sha256_hash
 from hsync_server.rate_limiter import RATE_LIMIT_DOWNLOAD, limiter
 from hsync_server.routers import auth_router
-from hsync_server.transfer_paths import transfer_sidecar
 
 
 @auth_router.get(rest_bucket_template(REST_FILES_DOWNLOAD_SUFFIX))

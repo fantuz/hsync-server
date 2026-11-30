@@ -50,6 +50,12 @@ for the complete list with defaults and descriptions.
 `9753` by default. Map or override it as needed when you start the server. See
 the [Getting Started paths](getting-started.md).
 
+The interface is `HSYNC_HOST`, **`127.0.0.1` by default**: only this host can
+connect. Set `HSYNC_HOST=0.0.0.0` to accept connections from other machines —
+with TLS enabled, or with `HSYNC_ALLOW_PLAINTEXT=true` when a TLS-terminating
+proxy is the only reachable path (a cleartext bind on a routable interface is
+refused otherwise).
+
 ### Can I put the server behind a reverse proxy?
 
 Yes. Terminate TLS at the proxy and forward to the server; clients connect to the

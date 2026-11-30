@@ -56,6 +56,12 @@ they are code spans, not hyperlinks.
   `hsync_server/constants.py::SYSTEM_CONFIG_FILE`) and defaults its storage roots
   to the CWD (`hsync_server/config.py::_STORAGE_ROOT`); a missing buckets root
   aborts the CLI before uvicorn starts (`hsync_server/__main__.py::main`).
+- Network exposure is fail-closed: the bind address defaults to loopback
+  (`hsync_server/constants.py::DEFAULT_BIND_ADDRESS` via `HSYNC_HOST`/`--host`), and
+  `main()` refuses a cleartext bind on a routable interface unless
+  `HSYNC_ALLOW_PLAINTEXT` is set (`hsync_server/config.py::get_allow_plaintext`).
+  The container image binds `0.0.0.0` inside its namespace and `docker.sh`
+  publishes the plaintext port on loopback only.
 - Standalone builds: `compile.sh` (targets `native`, `deb`, `deb-all`, `rpm`,
   `rpm-all`, `rpi`);
   the Raspberry Pi cross-build image is `packaging/rpi/Dockerfile.builder`, the

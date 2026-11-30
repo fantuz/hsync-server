@@ -65,7 +65,15 @@ the client's autotune can measure throughput (`measure_bandwidth_active`).
 bucket on the fly (`hsync_server/api/authz.py::ensure_bucket_access`); every
 other bucket-scoped endpoint calls `hsync_server/api/authz.py::check_bucket_access`,
 which answers 404 both for a missing bucket and for one the caller has no
-membership on (existence is never leaked). A client sync starts with the listing,
+membership on (existence is never leaked). The auto-create delegates the
+ownership decision to the same
+`hsync_server/bucket_provisioning.py::create_bucket` used by `POST /buckets` and
+the admin CLI, so a request that loses a creation race (a second worker, the
+admin CLI) gets `ConflictError` and only re-checks membership: it never rolls
+back a directory another writer created. The same call passes
+`enforce_quota=True`, so a first upload cannot slip a new bucket past
+`HSYNC_MAX_BUCKETS_PER_ACCOUNT` (`BucketQuotaExceededError`, 403, nothing
+created). A client sync starts with the listing,
 so a bucket that does not exist must be created first — `POST /buckets` (the
 creator becomes the owner, 409 when it exists) or `hsync-server admin bucket
 create`. The desktop offers that creation from Settings and the wizard's
@@ -80,15 +88,26 @@ Rate-limit values: `hsync_server/config.py::get_rate_limit_default` /
 
 - Name validation via `is_valid_bucket_name` (shared SSOT,
   `hsync_common.path_validation`) → `InvalidBucketNameError`.
-- Per-account bucket quota: `create_bucket` refuses with 403 when the caller
-  already owns `get_max_buckets_per_account` (`hsync_server/config.py::get_max_buckets_per_account`);
-  `0` = unlimited.
+- Per-account bucket quota: `create_bucket` refuses with `403`
+  (`BucketQuotaExceededError`, `HSYNC-3005`) when the owner already owns
+  `get_max_buckets_per_account` (`hsync_server/config.py::get_max_buckets_per_account`);
+  `0` = unlimited. It is enforced when the caller passes
+  `enforce_quota=True` — the two self-service paths, `POST /buckets` and the
+  upload auto-create — and skipped by the admin CLI and the admin
+  create-on-behalf endpoint. The check runs before `mkdir`, so a refusal leaves
+  no directory behind. It is a **policy** cap, not a hard invariant: two
+  creations racing across processes (a second worker, the admin CLI) can both
+  read the same count and land one bucket over — the same count-then-create
+  window the endpoint always had.
 - Filesystem + ownership logic lives in `bucket_provisioning.py`, the single
   path shared by the REST endpoint AND the local admin CLI
   (`admin bucket create` / `admin bucket delete`, `__main__.py`):
   - `create_bucket` (`hsync_server/bucket_provisioning.py::create_bucket`) mkdir under
     `get_buckets_path()` + `AuthStore.set_owner_on_create`; on ownership
-    failure the orphan directory is removed before raising `DeleteError`.
+    failure the orphan directory is withdrawn with `rmdir` before raising
+    `DeleteError`, so only a still-empty directory is removed and payload bytes
+    are never deleted. This is the single ownership decision for the REST
+    endpoint, the upload auto-create and the admin CLI.
     Existing name → `ConflictError` (REST maps it to 409). The admin
     create-on-behalf endpoint (`api/admin.py`) delegates here too, so it
     inherits the same name validation and orphan rollback.
@@ -162,7 +181,7 @@ modification time, 0 ⇒ unknown ⇒ hash fallback). Behavior:
   client's body, and answers `202` with the **true** offset
   (`hsync_server/api/files/upload.py::_resync_upload_response`, mirroring the P2P master):
   the client re-probes `upload-status` and resumes (or restarts).
-- **Full-length filenames**: `hsync_server/transfer_paths.py::transfer_sidecar` keeps the original sibling name when it fits or already exists. Overflow artifacts use the filename digest, the transfer role and a reserved double `.part` suffix in the same directory. Status, upload, download fallback, delta, history and maintenance resolve the same paths. Backup pruning identifies compact snapshots from a surviving primary. `hsync_server/arbitration.py::conflicted_copy_name` bounds visible conflict-copy names and retains the shared conflict marker.
+- **Full-length filenames**: `hsync-common/hsync_common/transfer_paths.py::transfer_sidecar` keeps the readable sibling name while it fits. Overflow artifacts use the filename digest, the transfer role and a reserved double `.part` suffix in the same directory. Status, upload, download fallback, delta, history and maintenance resolve the same paths. Backup pruning identifies compact snapshots from a surviving primary. `hsync_server/arbitration.py::conflicted_copy_name` bounds visible conflict-copy names and retains the shared conflict marker.
 - **Overwrite backup**: when the target already exists, its previous content is
   snapshotted to `<path>.backup` by `_backup_existing_file` (`hsync_server/api/files/upload.py::_backup_existing_file`) — a
   hard link (O(1), same inode) with a `copy2` fallback when the filesystem has
@@ -405,6 +424,20 @@ files stayed deleted. An intentional empty folder carries a `.hsynckeep`, so it 
 never empty and survives the prune; the bucket root is never removed. The delta apply
 endpoint (`delta/apply.py`) **refuses symlink paths with 400**: a delta
 patches file content and must never turn a symlink into a regular file.
+
+**A link exists even when its target does not.** The REST endpoint, the shared
+core (`hsync_server/maintenance.py::delete_path_state`) and the live `deleted`
+handler (`hsync_server/api/events_handlers/handlers.py::handle_deleted_event`)
+test the entry with `is_symlink() or exists()`, because `exists()` follows the
+link: a dangling link is a real entry, so it is deleted (and tombstoned) instead
+of being reported as missing. The handler also accepts a **directory-shaped**
+event whose path is a link: it unlinks the entry through the shared
+`_remove_entry` helper, never `rmtree` (a dir-symlink is a link; `rmtree` refuses
+it and the walk behind it marks nothing), so the deletion of a dir-symlink
+converges instead of failing. The returned model is the link path's and is
+`None` for a dangling link, which has no content identity — the deletion then
+converges through the marker, not through a broadcast. This mirrors the p2p
+master (`hsync-client/hsync_client/p2p_server.py::P2PEndpointMixin._handle_delete`).
 
 ## Delta Transfer (`api/files/delta/`)
 

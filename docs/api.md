@@ -78,6 +78,16 @@ they give when the caller has no membership, so existence is never leaked. A
 sync starts with the listing, so a bucket that does not exist must be created
 first (`POST /buckets` or `hsync-server admin bucket create`).
 
+The **per-account cap covers both self-service paths**: `POST /buckets` and the
+upload that would create a bucket, which answers `403` without creating the
+directory. The admin CLI and `POST /api/v1/admin/buckets` provision for a tenant
+without the cap.
+
+If another creator takes the same name during a first upload, the server
+applies its usual bucket access check. An explicit create still returns
+`409` for an existing name. If recording the owner fails after directory
+creation, cleanup attempts to remove the directory only while it is empty.
+
 ### Membership and Ownership
 
 Membership endpoints are scoped to a bucket and enforce the owner/admin
@@ -181,7 +191,9 @@ Responses: `200` with `{info, file, version}` (the destination entry and the
 causal version the caller must record as its new merge base), `404` when the
 source is missing, `409` when the destination exists or the checksum guard
 fails, `400` for an unsafe path or a symlink (links replicate as links, not by
-move).
+move), `500` when the filesystem refuses the move — the source is left intact
+with its deletion history untouched, so a failed move never advertises the
+source as deleted.
 
 The move is causal, not merely physical: the vacated path gets a deletion marker
 (so peers that were offline do not resurrect it), the destination's stale
@@ -258,7 +270,7 @@ per-operation:
 |-----------|-----------|
 | List (`GET /files`) | A symlink whose target stays inside the bucket is listed; one whose target escapes the bucket is skipped (its metadata/hash never leak). |
 | Download (`GET /files/download`) | A symlink whose target stays inside the bucket is served transparently (static-server semantics); one whose target escapes the bucket is refused with `400`. |
-| Delete (`DELETE /files`) | Removes the **link** (the directory entry), never the target it points to. |
+| Delete (`DELETE /files`) | Removes the **link** (the directory entry), never the target it points to — a dangling link included: the entry exists even when its target does not. The `deleted` WebSocket event follows the same rule, a directory-shaped event naming a link included. |
 | Create/update (`POST /symlinks`, WS event) | Recreates the **link**; a target escaping the bucket is rejected. |
 | Delta apply (`POST /delta/apply`) | Refuses symlink paths with `400`: a delta patches file content and never turns a symlink into a regular file. |
 
@@ -616,6 +628,7 @@ Errors are categorized by prefix:
 | `HSYNC-3002` | MissingApiKeyError | Token was not provided |
 | `HSYNC-3003` | ForbiddenError | Authenticated but not permitted |
 | `HSYNC-3004` | ConflictError | Auth conflict (name taken, last admin, self-target, target already owner/member/disabled) |
+| `HSYNC-3005` | BucketQuotaExceededError | The account already owns its maximum number of buckets |
 
 #### File Operation Errors (4XXX)
 

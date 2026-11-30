@@ -56,9 +56,10 @@ terminal:
 curl --insecure https://localhost:9753/health && echo "SERVER OK!"
 ```
 
-> To reach clients on a private LAN bind a concrete address; the app listens on
-> all interfaces by default, and the self-signed certificate is suitable for a
-> trusted LAN only. For a public server follow the
+> To reach clients on a private LAN expose the interface explicitly: the app
+> listens on **loopback by default**, so add `--host 0.0.0.0` (with TLS on, as
+> above) — a cleartext bind on a routable interface is refused. The self-signed
+> certificate is suitable for a trusted LAN only. For a public server follow the
 > [Production Deployment Guide](deployment.md).
 
 ## Standalone binary (no Python on the target)

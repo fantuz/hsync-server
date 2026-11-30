@@ -43,10 +43,10 @@ from hsync_common.models.history import (
     parse_history_entry,
 )
 from hsync_common.models.trash import is_safe_relpath
+from hsync_common.transfer_paths import transfer_sidecar
 from loguru import logger as log
 
 from hsync_server.config import get_state_dir
-from hsync_server.transfer_paths import transfer_sidecar
 
 __all__ = [
     "HistoryItem",

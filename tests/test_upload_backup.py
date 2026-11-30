@@ -5,12 +5,11 @@ from pathlib import Path
 
 from hsync_common.constants import PARTIAL_DELTA_SUFFIX, PARTIAL_DOWNLOAD_SUFFIX
 from hsync_common.path_validation import MAX_PATH_COMPONENT_BYTES, is_internal_name
+from hsync_common.transfer_paths import transfer_sidecar
 
-from hsync_server import transfer_paths
 from hsync_server.api.files import upload as upload_mod
 from hsync_server.api.files.upload import _backup_existing_file
 from hsync_server.constants import BACKUP_SUFFIX
-from hsync_server.transfer_paths import transfer_sidecar
 
 
 class TestBackupExistingFile:
@@ -98,12 +97,3 @@ def test_transfer_sidecars_switch_at_each_suffix_limit(tmp_path):
         )
         == 3
     )
-
-
-def test_resume_finds_an_existing_multibyte_legacy_partial(tmp_path, monkeypatch):
-    # Model a volume accepting more bytes than the portable component limit.
-    monkeypatch.setattr(transfer_paths, "MAX_PATH_COMPONENT_BYTES", 240)
-    destination = tmp_path / ("界" * 80)
-    legacy = destination.with_name(destination.name + PARTIAL_DOWNLOAD_SUFFIX)
-    legacy.write_bytes(b"partial")
-    assert transfer_sidecar(destination, PARTIAL_DOWNLOAD_SUFFIX) == str(legacy)

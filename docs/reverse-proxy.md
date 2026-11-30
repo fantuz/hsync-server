@@ -121,6 +121,11 @@ networks:
     driver: bridge
 ```
 
+> **Note**: the container answers on `0.0.0.0` inside its own network namespace
+> while Traefik terminates TLS, so `prod.env` must carry
+> `HSYNC_ALLOW_PLAINTEXT=true`: the server refuses a cleartext bind on a
+> routable interface otherwise. Never publish `9753` on the host.
+
 ## See also
 
 - [Deployment Guide](deployment.md) — Docker Compose with Caddy, systemd service, and troubleshooting.

@@ -26,6 +26,8 @@ from hsync_common.runtime import ColorMode, runtime_summary
 from pydantic import ValidationError
 
 from hsync_server.config import (
+    get_allow_plaintext,
+    get_host,
     get_log_level,
     get_port,
     get_reload,
@@ -139,10 +141,12 @@ def _resolve_bind_host_port(host: str | None, port: int | None) -> tuple[str, in
     """Resolve the bind address/port from ``--host``/``--port``.
 
     ``--host`` may carry a port (``HOST[:PORT]``); that port and ``--port`` are
-    mutually exclusive. ``port`` may be ``None`` so the env/default fallback is
+    mutually exclusive. Without ``--host`` the configured ``HSYNC_HOST`` wins
+    (loopback by default, so nothing is reachable from the network unless the
+    operator says so). ``port`` may be ``None`` so the env/default fallback is
     applied later by the caller.
     """
-    bind_host = "0.0.0.0"
+    bind_host = get_host()
     bind_port = port
     if host is not None:
         try:
@@ -212,7 +216,7 @@ def main(
             "--host",
             help=(
                 "Bind address, optionally with a port (HOST[:PORT], e.g. "
-                "0.0.0.0:9753 or [::1]:9753). Default: 0.0.0.0."
+                "0.0.0.0:9753 or [::1]:9753). Default: 127.0.0.1 (loopback)."
             ),
             metavar="HOST[:PORT]",
             rich_help_panel="Server",
@@ -447,6 +451,26 @@ def main(
     # identity lives 20 years, so an expiring one means the deployment is old
     # and the operator must rotate it — see `admin tls rotate`).
     _warn_if_certificate_expiring(ssl_config.get("ssl_certfile") if ssl_config else None, log)
+
+    # Fail closed: a cleartext API on a routable interface puts the bearer token
+    # and the payload on the network. The three sanctioned setups are loopback,
+    # built-in TLS, or an explicit opt-in for a backend only a TLS terminator
+    # can reach.
+    if (
+        not effective_ssl_enabled
+        and not _is_loopback_host(effective_host)
+        and not get_allow_plaintext()
+    ):
+        log.error(
+            f"Refusing to serve plaintext HTTP/WS on {effective_host}: the API "
+            "key and file contents would travel unencrypted."
+        )
+        _fail(
+            f"refusing to serve plaintext on {effective_host}. Bind loopback "
+            "(HSYNC_HOST=127.0.0.1 or --host 127.0.0.1), enable TLS (--ssl or "
+            "HSYNC_SSL_ENABLED=true), or set HSYNC_ALLOW_PLAINTEXT=true when a "
+            "TLS-terminating proxy is the only reachable path."
+        )
 
     if effective_ssl_enabled:
         log.info(f"Starting HSYNC server with HTTPS/WSS on port {effective_port}")

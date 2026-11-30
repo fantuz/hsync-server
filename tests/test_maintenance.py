@@ -8,9 +8,11 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import pytest
+from hsync_common.transfer_paths import transfer_sidecar
+
 from hsync_server import maintenance
 from hsync_server.constants import BACKUP_SUFFIX
-from hsync_server.transfer_paths import transfer_sidecar
 
 
 def _touch(path: Path, mtime: float) -> None:
@@ -162,3 +164,46 @@ def test_compact_backup_pruned_only_while_primary_exists(tmp_path):
     assert backup.exists()
     assert maintenance.prune_orphaned_backups(buckets_root=tmp_path, older_than_s=0) == [backup]
     assert primary.exists() and not backup.exists()
+
+
+class TestDeletePathState:
+    """The shared delete core treats a link as the entry it is."""
+
+    def test_a_dangling_link_is_removed(self, tmp_path: Path) -> None:
+        """``exists()`` follows the link, so a dangling one must still be deleted."""
+        bucket_dir = tmp_path / "buckets" / "linkdel"
+        bucket_dir.mkdir(parents=True)
+        link = bucket_dir / "dangling.bin"
+        try:
+            link.symlink_to("missing-target.bin")
+        except OSError:
+            pytest.skip("symlink creation is not permitted on this platform")
+
+        removed = maintenance.delete_path_state(
+            "linkdel", str(link), bucket_dir=str(bucket_dir), cid=None
+        )
+
+        # The model belongs to the link path and carries no digest: the target
+        # is never read, so a link has no content identity of its own.
+        assert removed is not None
+        assert removed.sha256sum is None
+        assert not os.path.lexists(link)
+
+    def test_a_link_is_removed_but_its_target_survives(self, tmp_path: Path) -> None:
+        bucket_dir = tmp_path / "buckets" / "linkdel2"
+        bucket_dir.mkdir(parents=True)
+        target = bucket_dir / "target.bin"
+        target.write_bytes(b"payload")
+        link = bucket_dir / "link.bin"
+        try:
+            link.symlink_to("target.bin")
+        except OSError:
+            pytest.skip("symlink creation is not permitted on this platform")
+
+        removed = maintenance.delete_path_state(
+            "linkdel2", str(link), bucket_dir=str(bucket_dir), cid=None
+        )
+
+        assert removed is not None  # the model belongs to the link path
+        assert not os.path.lexists(link)
+        assert target.read_bytes() == b"payload"

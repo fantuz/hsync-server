@@ -94,6 +94,40 @@ def _rmtree_converging(path: str, attempts: int = 3) -> None:
             log.debug(f"[TREE-DELETE] Retrying a recursive delete after a concurrent write: {path}")
 
 
+def _remove_entry(
+    bucket: str,
+    bucket_dir: str,
+    path: str,
+    *,
+    sha256sum: str | None,
+    cid: str,
+) -> bool:
+    """Remove one non-directory entry (a file or a link) and book its deletion.
+
+    Shared by the file branch and by a directory-shaped event that names a
+    symlink: a link is an entry, never a tree (``rmtree`` refuses a symlink and
+    the walk behind it would mark nothing). Returns True when the entry was
+    present, so each caller logs the outcome with its own label.
+    """
+    entry = Path(path)
+    present = entry.is_symlink() or entry.exists()
+    if present:
+        remove(path)
+        parent = str(entry.parent)
+        if is_sentinel_file(path):
+            cleanup_empty_dir(parent, bucket_root=bucket_dir)
+        else:
+            ensure_sentinel_in_dir(parent)
+    del_sha256_hash(path)
+    # Causal tombstone (ADR-0003): inherit the stored version clock for the path
+    # and tick it by the deleting peer; sentinel helpers drop any stale marker
+    # instead (never exchanged, never tombstoned).
+    if record_path_deletion(bucket, bucket_dir, path, sha256sum=sha256sum, cid=cid):
+        # Drop the causal version entry so a re-created path starts fresh.
+        clear_version(bucket, bucket_dir, path)
+    return present
+
+
 # ---------------------------------------------------------------------------
 # Shared create-or-modify handler (DRY: added + modified were ~90% identical)
 # ---------------------------------------------------------------------------
@@ -211,7 +245,21 @@ async def handle_deleted_event(
         if not _validate_path(dir_obj.path, bucket_dir, allow_root=False):
             return None
         if dir_obj.path:
-            if not Path(dir_obj.path).exists():
+            entry = Path(dir_obj.path)
+            if entry.is_symlink():
+                # A dir-symlink is a LINK, not a tree: rmtree refuses it and the
+                # walk behind it would mark nothing, so the entry is unlinked
+                # exactly as the client and the p2p master apply this event. The
+                # producer cannot tell the two shapes apart — the watcher reports
+                # the removal of a link as a directory event, and by then the
+                # entry itself is gone — so the tolerance belongs here.
+                if _remove_entry(bucket, bucket_dir, dir_obj.path, sha256sum=None, cid=cid):
+                    log.info(f'{ActionLabel.DELETE} Deleted link "{dir_obj.path}" (CID: {cid})')
+                else:
+                    log.debug(
+                        f'{ActionLabel.DELETE} Link: "{dir_obj.path}" vanished before removal.'
+                    )
+            elif not entry.exists():
                 log.warning(f'{ActionLabel.DELETE} Dir: "{dir_obj.path}" not found.')
             else:
                 # A recursive directory event replaces the per-descendant
@@ -241,30 +289,19 @@ async def handle_deleted_event(
         if not _validate_path(file_obj.filepath, bucket_dir):
             return None
         if file_obj.filepath:
-            is_sentinel = is_sentinel_file(file_obj.filepath)
-            if not Path(file_obj.filepath).exists():
-                log.warning(f'{ActionLabel.DELETE} File: "{file_obj.filepath}" not found.')
-            else:
-                log.info(f'{ActionLabel.DELETE} Deleted file "{file_obj.filepath}" (CID: {cid})')
-                remove(file_obj.filepath)
-                parent = str(Path(file_obj.filepath).parent)
-                if is_sentinel:
-                    cleanup_empty_dir(parent, bucket_root=bucket_dir)
-                else:
-                    ensure_sentinel_in_dir(parent)
-            del_sha256_hash(file_obj.filepath)
-            # Causal tombstone (ADR-0003): inherit the stored version clock for
-            # the path and tick it by the deleting peer; sentinel helpers drop
-            # any stale marker instead (never exchanged, never tombstoned).
-            if record_path_deletion(
+            # A symlink entry exists even when its target does not: ``exists()``
+            # follows the link, so a dangling one must still be unlinked here
+            # (the REST endpoint and ``delete_path_state`` share the rule).
+            if _remove_entry(
                 bucket,
                 bucket_dir,
                 file_obj.filepath,
                 sha256sum=file_obj.sha256sum,
                 cid=cid,
             ):
-                # Drop the causal version entry so a re-created file starts fresh.
-                clear_version(bucket, bucket_dir, file_obj.filepath)
+                log.info(f'{ActionLabel.DELETE} Deleted file "{file_obj.filepath}" (CID: {cid})')
+            else:
+                log.warning(f'{ActionLabel.DELETE} File: "{file_obj.filepath}" not found.')
             return Event(cid, bucket_dir, bucket, EventName.deleted, file_obj)
 
     return None

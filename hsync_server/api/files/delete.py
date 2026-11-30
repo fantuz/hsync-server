@@ -9,7 +9,7 @@ This module provides the REST API endpoint for file deletion with:
 - Sentinel file management
 """
 
-from os.path import lexists
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, Form
@@ -69,7 +69,10 @@ async def delete_file(
     if file is None:
         raise InvalidPathError(details={"path": filename})
 
-    if not lexists(file):
+    # The entry is the link itself, and a link exists even when its target does
+    # not: ``exists()`` follows the link, so a dangling one would be reported as
+    # missing and could never be removed through this endpoint.
+    if not (Path(file).is_symlink() or Path(file).exists()):
         raise HSyncFileNotFoundError(details={"bucket": bucket, "filename": filename})
 
     local_bucket = f"{get_buckets_path()}/{bucket}"

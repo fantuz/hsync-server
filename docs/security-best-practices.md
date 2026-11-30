@@ -70,12 +70,19 @@ outright. On another installation use its invocation instead — see
 
 ### Only expose ports 80 and 443
 
-The HSYNC Server itself listens on port `9753` by default. **Never expose this
-port directly to the internet.** Instead:
+The HSYNC Server itself listens on `127.0.0.1:9753` by default. **Never expose
+this port directly to the internet.** Instead:
 
 ```text
 Internet ──► Reverse Proxy (:443) ──► HSYNC Server (:9753, localhost only)
 ```
+
+The binary enforces the first half of that rule: binding a routable interface
+requires an explicit `HSYNC_HOST` (or `--host`), and a **cleartext** bind there
+is refused at startup unless `HSYNC_ALLOW_PLAINTEXT=true` says a TLS-terminating
+proxy is the only reachable path. Keep the default loopback bind for a proxy on
+the same host; set the opt-in only for a proxy that reaches the server over a
+private container network.
 
 In Docker Compose, use `expose` (not `ports`) for the hsync-server service:
 

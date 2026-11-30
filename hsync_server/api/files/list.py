@@ -38,6 +38,7 @@ from hsync_common.protocol.rest import (
     REST_TOMBSTONES_SUFFIX,
     rest_bucket_template,
 )
+from hsync_common.transfer_paths import transfer_sidecar
 
 from hsync_server.api.authz import check_bucket_access
 from hsync_server.api.utils import read_request_body_capped, resolve_within_bucket
@@ -52,7 +53,6 @@ from hsync_server.hashes import get_sha256_hash
 from hsync_server.rate_limiter import RATE_LIMIT_DEFAULT, limiter
 from hsync_server.routers import auth_router
 from hsync_server.tombstones import get_tombstone_store
-from hsync_server.transfer_paths import transfer_sidecar
 from hsync_server.versions import listing_version_source, version_info_from_entry
 
 # Cap on the POST /tombstones body: comfortably above a full

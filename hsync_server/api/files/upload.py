@@ -40,6 +40,7 @@ from hsync_common.path_validation import is_internal_name, is_valid_filename
 from hsync_common.permissions import is_valid_octal_permissions
 from hsync_common.protocol.rest import REST_FILES_SUFFIX, rest_bucket_template
 from hsync_common.time_utils import conflict_timestamp
+from hsync_common.transfer_paths import transfer_sidecar
 from loguru import logger as log
 
 from hsync_server.api.authz import ensure_bucket_access
@@ -85,7 +86,6 @@ from hsync_server.tombstones import (
     deletion_marker_snapshot,
     destination_mutation_since,
 )
-from hsync_server.transfer_paths import transfer_sidecar
 
 from .permissions import apply_metadata_to_existing_file
 from .version_publish import record_published_version

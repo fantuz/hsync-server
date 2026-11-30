@@ -9,7 +9,7 @@ as "delete the old path" plus "create the new one". The peer already holds both
 content hashes — the listing it fetched advertises them — so it calls this
 endpoint instead of DELETE + full re-upload, and identical bytes never cross the
 wire. The P2P master exposes the same contract
-(``hsync_client.p2p_server.P2PServerHandler._handle_rename``), so a single wire
+(``hsync_client.p2p_server.P2PEndpointMixin._handle_rename``), so a single wire
 shape serves both transports.
 
 Causal bookkeeping mirrors the live ``renamed`` WebSocket handler
@@ -183,6 +183,10 @@ def _apply_rename_move(
             bucket, local_bucket, src_path, dst_path, cid, src_meta.sha256sum if src_meta else None
         )
     except OSError as e:
+        # ``move_and_record`` settles its journal row in a ``finally``: a move
+        # that did not reach the filesystem leaves the source, its version entry
+        # and the deletion markers exactly as they were, so there is nothing to
+        # withdraw here.
         # Only the exception type is exposed: the raw message embeds absolute
         # filesystem paths.
         log.error(f'Rename failed for "{src}" -> "{dst}": {e}')

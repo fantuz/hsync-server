@@ -60,13 +60,14 @@ class TestStartupOptions:
         _, kwargs = mock_run.call_args
         assert kwargs["port"] == 9123
 
-    def test_default_host_is_all_interfaces(self):
+    def test_default_host_is_loopback(self):
+        """Exposing the API on a routable interface is an explicit decision."""
         run_p, log_p, ssl_p, reload_p, workers_p = _patches(reload=False, workers=1)
         with run_p as mock_run, log_p, ssl_p, reload_p, workers_p:
             result = runner.invoke(cli.app, [])
         assert result.exit_code == 0
         _, kwargs = mock_run.call_args
-        assert kwargs["host"] == "0.0.0.0"
+        assert kwargs["host"] == "127.0.0.1"
 
     def test_custom_host_passed_to_uvicorn(self):
         run_p, log_p, ssl_p, reload_p, workers_p = _patches(reload=False, workers=1)
@@ -144,9 +145,10 @@ class TestStartupOptions:
             ssl_p,
             reload_p,
             workers_p,
+            patch.object(cli, "get_allow_plaintext", return_value=True),
             patch.object(cli, "get_settings", return_value=MagicMock(enable_docs=True)),
         ):
-            result = runner.invoke(cli.app, [])
+            result = runner.invoke(cli.app, ["--host", "0.0.0.0"])
 
         assert result.exit_code == 0
         warnings = [call.args[0] for call in mock_log.return_value.warning.call_args_list]
@@ -168,6 +170,72 @@ class TestStartupOptions:
         assert result.exit_code == 0
         warnings = [call.args[0] for call in mock_log.return_value.warning.call_args_list]
         assert not any("HSYNC_ENABLE_DOCS" in message for message in warnings)
+
+
+class TestPlaintextExposureGuard:
+    """A cleartext API on a routable interface is refused unless opted in."""
+
+    def test_plaintext_on_wildcard_bind_is_refused(self):
+        run_p, log_p, ssl_p, reload_p, workers_p = _patches(reload=False, workers=1)
+        with run_p as mock_run, log_p, ssl_p, reload_p, workers_p:
+            result = runner.invoke(cli.app, ["--host", "0.0.0.0"])
+
+        assert result.exit_code == 1
+        output = result.output + result.stderr
+        assert "refusing to serve plaintext" in output
+        assert "HSYNC_ALLOW_PLAINTEXT" in output
+        mock_run.assert_not_called()
+
+    def test_plaintext_on_wildcard_bind_is_allowed_with_the_opt_in(self):
+        run_p, log_p, ssl_p, reload_p, workers_p = _patches(reload=False, workers=1)
+        with (
+            run_p as mock_run,
+            log_p,
+            ssl_p,
+            reload_p,
+            workers_p,
+            patch.object(cli, "get_allow_plaintext", return_value=True),
+        ):
+            result = runner.invoke(cli.app, ["--host", "0.0.0.0"])
+
+        assert result.exit_code == 0
+        _, kwargs = mock_run.call_args
+        assert kwargs["host"] == "0.0.0.0"
+
+    def test_tls_on_wildcard_bind_is_allowed(self):
+        run_p, log_p, _, reload_p, workers_p = _patches(reload=False, workers=1)
+        with (
+            run_p as mock_run,
+            log_p,
+            patch.object(cli, "get_ssl_config", return_value={"ssl_certfile": "/c.pem"}),
+            reload_p,
+            workers_p,
+        ):
+            result = runner.invoke(cli.app, ["--host", "0.0.0.0", "--ssl"])
+
+        assert result.exit_code == 0
+        mock_run.assert_called_once()
+
+    def test_plaintext_on_loopback_is_allowed(self):
+        run_p, log_p, ssl_p, reload_p, workers_p = _patches(reload=False, workers=1)
+        with run_p as mock_run, log_p, ssl_p, reload_p, workers_p:
+            result = runner.invoke(cli.app, ["--host", "127.0.0.1"])
+
+        assert result.exit_code == 0
+        mock_run.assert_called_once()
+
+    def test_env_host_and_opt_in_are_honored(self, monkeypatch):
+        """``HSYNC_HOST``/``HSYNC_ALLOW_PLAINTEXT`` configure the same decision."""
+        monkeypatch.setenv("HSYNC_HOST", "0.0.0.0")
+        monkeypatch.setenv("HSYNC_ALLOW_PLAINTEXT", "true")
+        server_config.get_settings.cache_clear()
+        run_p, log_p, ssl_p, reload_p, workers_p = _patches(reload=False, workers=1)
+        with run_p as mock_run, log_p, ssl_p, reload_p, workers_p:
+            result = runner.invoke(cli.app, [])
+
+        assert result.exit_code == 0
+        _, kwargs = mock_run.call_args
+        assert kwargs["host"] == "0.0.0.0"
 
 
 class TestLoopbackHostDetection:

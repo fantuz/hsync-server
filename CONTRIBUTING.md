@@ -121,9 +121,8 @@ Releases are **tag-driven**: pushing a `vX.Y.Z` tag triggers the
 
 CI and release jobs check out the public `albertsdk/hsync-common` repository at
 `main` alongside the server. GitHub supplies the job's temporary `GITHUB_TOKEN`
-to `actions/checkout`. Fork maintainers can run these checkouts without creating
-an `HSYNC_COMMON_PAT` secret. The dependency checkout does not persist credentials
-for subsequent Git commands.
+to `actions/checkout`, so the checkout needs no repository secret. The
+dependency checkout does not persist credentials for subsequent Git commands.
 
 CI requests `contents: read`. During a release, the image job uses
 `packages: write` to push to GHCR and `id-token: write` for keyless signing.

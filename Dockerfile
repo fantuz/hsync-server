@@ -61,10 +61,14 @@ RUN addgroup -S hsync \
 
 # Set environment variables with defaults
 # These can be overridden via --env-file or -e flags
+# HSYNC_HOST=0.0.0.0 is container-internal on purpose: the image must answer on
+# the published port, and the exposure decision is taken by the port binding
+# (`-p 127.0.0.1:…` or `-p …`), not by the interface inside the container.
 ENV PATH="/project/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     HSYNC_LOG_LEVEL=info \
     HSYNC_PORT=9753 \
+    HSYNC_HOST=0.0.0.0 \
     HSYNC_WORKERS=1 \
     HSYNC_TZ=UTC \
     HSYNC_BUCKETS=/project/buckets \

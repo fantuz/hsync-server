@@ -7,12 +7,13 @@ from os import lstat, replace
 from pathlib import Path
 
 from hsync_common.models.file import invalidate_sha256_cache
-from hsync_common.models.sqlstore import StateDb, get_state_db
+from hsync_common.models.sqlstore import StateDb
 from hsync_common.path_validation import is_valid_bucket_name
+from loguru import logger as log
 
 from hsync_server.api.utils import resolve_within_bucket
 from hsync_server.config import get_state_db_path
-from hsync_server.store_registry import bucket_transaction
+from hsync_server.store_registry import bucket_transaction, worker_state_db
 from hsync_server.tombstones import (
     clear_deletion,
     clear_deletion_tree,
@@ -79,32 +80,53 @@ def _settle(db: StateDb, root: str, bucket: str) -> None:
 
 def retry_pending_rename(bucket: str, root: str) -> None:
     if bucket in _pending:
-        _settle(get_state_db(get_state_db_path(bucket)), str(Path(root).resolve()), bucket)
+        _settle(worker_state_db(get_state_db_path(bucket)), str(Path(root).resolve()), bucket)
         _pending.discard(bucket)
+
+
+def _reserve(
+    db: StateDb, bucket: str, root: str, src: str, dst: str, cid: str, digest: str | None
+) -> None:
+    """Journal the intended move, or raise ``OSError`` when it cannot be reserved.
+
+    ``sqlite3`` failures are translated to ``OSError`` so the rename endpoint
+    reports them exactly like any other filesystem refusal. A taken slot is
+    never settled from here: the row may belong to a rename still in flight in
+    another worker, and settling it would race that move.
+    """
+    try:
+        with bucket_transaction(db):
+            db.conn.execute(
+                "CREATE TABLE IF NOT EXISTS pending_rename (bucket TEXT PRIMARY KEY, src TEXT, dst TEXT, "
+                "identity TEXT, cid TEXT, digest TEXT)"
+            )
+            db.conn.execute(
+                "INSERT INTO pending_rename VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    bucket,
+                    str(Path(src).relative_to(root)),
+                    str(Path(dst).relative_to(root)),
+                    _file_id(src),
+                    cid,
+                    digest,
+                ),
+            )
+    except sqlite3.IntegrityError as exc:
+        # The single per-bucket journal slot is taken: a concurrent rename in
+        # another worker owns it, or a crashed worker left it behind (settled
+        # when that worker restarts). The caller may retry.
+        raise OSError("A rename is already pending for this bucket") from exc
+    except sqlite3.Error as exc:
+        raise OSError(f"Could not journal the rename: {exc}") from exc
 
 
 def move_and_record(
     bucket: str, root: str, src: str, dst: str, cid: str, digest: str | None
 ) -> None:
-    db = get_state_db(get_state_db_path(bucket))
+    db = worker_state_db(get_state_db_path(bucket))
     root = str(Path(root).resolve())
     retry_pending_rename(bucket, root)
-    with bucket_transaction(db):
-        db.conn.execute(
-            "CREATE TABLE IF NOT EXISTS pending_rename (bucket TEXT PRIMARY KEY, src TEXT, dst TEXT, "
-            "identity TEXT, cid TEXT, digest TEXT)"
-        )
-        db.conn.execute(
-            "INSERT INTO pending_rename VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                bucket,
-                str(Path(src).relative_to(root)),
-                str(Path(dst).relative_to(root)),
-                _file_id(src),
-                cid,
-                digest,
-            ),
-        )
+    _reserve(db, bucket, root, src, dst, cid, digest)
     _pending.add(bucket)
     try:
         replace(src, dst)
@@ -127,17 +149,25 @@ def recover_pending_renames(buckets_root: str) -> None:
         path = get_state_db_path(directory.name)
         if not Path(path).is_file():
             continue
-        # A startup scan must not pin a live SQLite connection for every bucket.
-        with closing(
-            sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
-        ) as reader:
-            if not reader.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_rename'"
-            ).fetchone():
-                continue
-            if not reader.execute(
-                "SELECT 1 FROM pending_rename WHERE bucket=?", (directory.name,)
-            ).fetchone():
-                continue
+        try:
+            # A startup scan must not pin a live SQLite connection for every
+            # bucket.
+            with closing(
+                sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+            ) as reader:
+                if not reader.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_rename'"
+                ).fetchone():
+                    continue
+                if not reader.execute(
+                    "SELECT 1 FROM pending_rename WHERE bucket=?", (directory.name,)
+                ).fetchone():
+                    continue
+        except sqlite3.Error as exc:
+            # Another worker settling its own row holds the write lock, or the
+            # file is briefly unreadable. Recovery must never keep a worker from
+            # starting; the row's owner settles it.
+            log.warning(f"Cannot inspect the rename journal of {directory.name}: {exc}")
+            continue
         _pending.add(directory.name)
         retry_pending_rename(directory.name, str(directory))

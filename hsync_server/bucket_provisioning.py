@@ -20,15 +20,31 @@ from hsync_common.path_validation import is_valid_bucket_name
 from loguru import logger as log
 
 from hsync_server.auth_store import get_auth_store
-from hsync_server.config import get_buckets_path
+from hsync_server.config import get_buckets_path, get_max_buckets_per_account
 from hsync_server.exceptions import (
     BucketNotFoundError,
+    BucketQuotaExceededError,
     ConflictError,
     DeleteError,
     InvalidBucketNameError,
 )
 
 __all__ = ["create_bucket", "delete_bucket"]
+
+
+def _assert_under_quota(bucket: str, account_id: str) -> None:
+    """Raise ``BucketQuotaExceededError`` when *account_id* is at its cap.
+
+    Only the self-service paths pass ``enforce_quota=True`` — ``POST /buckets``
+    and the upload auto-create. The admin CLI and the admin create-on-behalf
+    endpoint provision for a tenant without the cap, and the refusal happens
+    before the directory is created, so a refused request leaves nothing behind.
+    """
+    max_buckets = get_max_buckets_per_account()
+    if max_buckets > 0 and get_auth_store().count_owned_buckets(account_id) >= max_buckets:
+        raise BucketQuotaExceededError(
+            details={"bucket": bucket, "max_buckets_per_account": max_buckets}
+        )
 
 
 def _adopt_root_ownership(directory: Path) -> None:
@@ -57,25 +73,41 @@ def _adopt_root_ownership(directory: Path) -> None:
         )
 
 
-def create_bucket(bucket: str, *, owner_account_id: str, owner_name: str) -> str:
+def create_bucket(
+    bucket: str,
+    *,
+    owner_account_id: str,
+    owner_name: str,
+    enforce_quota: bool = False,
+) -> str:
     """Create a bucket directory and assign its owner atomically.
 
     Args:
         bucket: Bucket name (validated against the shared SSOT rules).
         owner_account_id: Account id that becomes the owner.
         owner_name: Owner account name (for logging only).
+        enforce_quota: Refuse the creation when the owner already owns
+            ``get_max_buckets_per_account()`` buckets (the self-service paths:
+            ``POST /buckets`` and the upload auto-create). Admin provisioning
+            leaves it off.
 
     Returns:
         The created bucket's name.
 
     Raises:
         InvalidBucketNameError: The bucket name is invalid.
+        BucketQuotaExceededError: ``enforce_quota`` is on and the owner is at
+            its cap; nothing is created.
         ConflictError: A bucket (directory) with the same name already exists.
         DeleteError: The directory was created but ownership could not be
-            recorded; the orphan directory is removed before raising.
+            recorded; the orphan directory is removed before raising when it is
+            still empty (a directory holding data is never deleted).
     """
     if not is_valid_bucket_name(bucket):
         raise InvalidBucketNameError(details={"bucket": bucket})
+
+    if enforce_quota:
+        _assert_under_quota(bucket, owner_account_id)
 
     bucket_directory = Path(get_buckets_path()) / bucket
 
@@ -91,14 +123,15 @@ def create_bucket(bucket: str, *, owner_account_id: str, owner_name: str) -> str
     try:
         store.set_owner_on_create(bucket, owner_account_id)
     except Exception:
-        # INSERT failed after mkdir — remove the orphan directory.
-        from shutil import rmtree
-
+        # INSERT failed after mkdir — withdraw the orphan directory. Only an
+        # EMPTY directory is removed: a racing writer that obtained access
+        # first may already have written into it, and a lost ownership row must
+        # never delete payload bytes.
         log.error(f"Failed to record ownership for bucket '{bucket}'", exc_info=True)
         try:
-            rmtree(bucket_directory)
+            bucket_directory.rmdir()
         except OSError:
-            pass  # Best-effort cleanup.
+            pass  # Not empty (or already gone): keep what is there.
         raise DeleteError(
             message=f"Failed to create bucket: {bucket}",
             details={"bucket": bucket},

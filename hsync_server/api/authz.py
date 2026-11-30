@@ -28,8 +28,9 @@ from hsync_server import rename_state
 from hsync_server.api.utils import is_valid_bucket
 from hsync_server.auth import AuthContext
 from hsync_server.auth_store import get_auth_store
+from hsync_server.bucket_provisioning import create_bucket
 from hsync_server.config import get_buckets_path
-from hsync_server.exceptions import BucketNotFoundError, InvalidBucketNameError
+from hsync_server.exceptions import BucketNotFoundError, ConflictError, InvalidBucketNameError
 from hsync_server.publish_state import retry_pending_publish
 
 __all__ = ["bucket_or_404", "check_bucket_access", "ensure_bucket_access"]
@@ -74,28 +75,22 @@ def check_bucket_access(bucket: str, ctx: AuthContext) -> None:
 def ensure_bucket_access(bucket: str, ctx: AuthContext) -> None:
     """Auto-create *bucket* if absent (caller becomes owner), then check access.
 
-    Used by the upload endpoint, which has historically created the bucket
-    directory on first upload.  If the directory already exists, this is
-    equivalent to ``check_bucket_access``.
+    Used by the upload endpoint, which creates the bucket directory on first
+    upload. The ownership decision is delegated to
+    ``hsync_server.bucket_provisioning.create_bucket`` — the single
+    provisioning path shared with ``POST /buckets`` and the local admin CLI —
+    so a request that loses a creation race can never roll back a directory it
+    did not create: the loser gets ``ConflictError`` and falls through to the
+    membership check (404 for a non-member, so existence is still not leaked).
+    If the directory already exists, this is equivalent to
+    :func:`check_bucket_access`.
     """
-    from shutil import rmtree
-
-    bucket_dir = _bucket_dir(bucket)
-    if not bucket_dir.exists():
-        # Auto-create the bucket and set ownership.
+    if not _bucket_dir(bucket).exists():
         try:
-            bucket_dir.mkdir(parents=True, exist_ok=False)
-        except FileExistsError:
-            pass  # Race — another worker created it; fall through to access check.
-        store = get_auth_store()
-        try:
-            store.set_owner_on_create(bucket, ctx.id)
-        except Exception:
-            # INSERT failed after mkdir — remove the orphan and error.
-            try:
-                rmtree(bucket_dir)
-            except OSError:
-                pass
-            raise
+            create_bucket(bucket, owner_account_id=ctx.id, owner_name=ctx.name, enforce_quota=True)
+        except ConflictError:
+            # Another writer (a second worker, the admin CLI) created it
+            # between the existence check and the creation.
+            pass
     # Bucket exists — check access.
     check_bucket_access(bucket, ctx)

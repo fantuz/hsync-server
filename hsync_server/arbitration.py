@@ -36,8 +36,8 @@ from hsync_common.models.arbitration import (
     conflicted_copy_name as canonical_copy_name,
 )
 from hsync_common.models.version import new_version_id
+from hsync_common.transfer_paths import needs_compact_name
 
-from hsync_server.transfer_paths import needs_compact_name
 from hsync_server.versions import get_server_cid, get_version_store, version_lock
 
 __all__ = [

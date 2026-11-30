@@ -53,6 +53,10 @@ class TestSettings:
         settings = config.Settings()
 
         assert settings.port == 9753
+        # Loopback by default: the API is not reachable from the network unless
+        # the operator binds a routable interface (and, in cleartext, opts in).
+        assert settings.host == "127.0.0.1"
+        assert settings.allow_plaintext is False
         assert settings.workers == 1
         assert settings.tz == "UTC"
         assert settings.log_level == "info"
@@ -90,6 +94,16 @@ class TestSettings:
         assert settings.cors_enabled is True
         assert settings.buckets == "/tmp/hsync-buckets"
         assert settings.trusted_proxies_set == frozenset({"127.0.0.1", "10.0.0.1"})
+
+    def test_host_accepts_a_bare_address_and_strips_it(self):
+        assert config.Settings(host="  0.0.0.0  ").host == "0.0.0.0"
+        assert config.Settings(host="::1").host == "::1"
+
+    @pytest.mark.parametrize("value", ["", "   ", "https://0.0.0.0", "127.0.0.1/24"])
+    def test_host_rejects_an_empty_scheme_or_path(self, value):
+        """A bad bind address must fail here, not in uvicorn with a bare errno."""
+        with pytest.raises(ValidationError, match="HSYNC_HOST"):
+            config.Settings(host=value)
 
     def test_cors_origins_list_property(self):
         """Test that cors_origins_list parses comma-separated origins."""

@@ -154,6 +154,19 @@ class ConflictError(HSyncError):
     default_message = "Conflict"
 
 
+class BucketQuotaExceededError(HSyncError):
+    """The account already owns the maximum number of buckets.
+
+    Consumers: ``hsync_server.bucket_provisioning.create_bucket`` raises it on
+    the self-service paths (``POST /buckets`` and the upload auto-create);
+    ``hsync_server.api.buckets`` translates it to the documented 403 body.
+    The admin CLI and the admin create-on-behalf endpoint bypass the quota.
+    """
+
+    error_code = "HSYNC-3005"
+    default_message = "Bucket quota exceeded for account"
+
+
 # =============================================================================
 # File Operation Errors (4XXX)
 # =============================================================================

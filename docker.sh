@@ -263,12 +263,25 @@ cmd_start() {
 
     ensure_data_dirs
 
+    # Plaintext mode publishes on loopback only and opts in explicitly: the
+    # binary refuses a cleartext bind on a routable interface, and without TLS
+    # the API key and payloads travel unencrypted. Enable TLS
+    # (HSYNC_SSL_ENABLED=true) to expose the server on the network.
+    local publish="${HSYNC_PORT}:${HSYNC_PORT}"
+    local plaintext=false
+    if ! ssl_enabled; then
+        publish="127.0.0.1:${HSYNC_PORT}:${HSYNC_PORT}"
+        plaintext=true
+        log_warn "TLS is disabled: the port is published on loopback only (cleartext)."
+        log_info "Set HSYNC_SSL_ENABLED=true in the env-file to expose the server on the network."
+    fi
+
     # Build docker run command with env file support
     local docker_args=(
         run -d
         --name "${CONTAINER_NAME}"
         --restart unless-stopped
-        -p "${HSYNC_PORT}:${HSYNC_PORT}"
+        -p "${publish}"
         # Run under the invoking user's ids so the bind-mounted data
         # directories stay writable (created above as the same user).
         --user "${HSYNC_UID:-$(id -u)}:${HSYNC_GID:-$(id -g)}"
@@ -303,6 +316,18 @@ cmd_start() {
             docker_args+=(-e "${ssl_var}")
         fi
     done
+
+    # Forward an explicit bind address too: the image answers on 0.0.0.0 inside
+    # the container, and an operator who narrows it must reach the server.
+    if [[ -n "${HSYNC_HOST:-}" ]]; then
+        docker_args+=(-e HSYNC_HOST)
+    fi
+
+    # The cleartext opt-in comes last: it is the script's decision for the mode
+    # it just put the container in, so it wins over an env-file value.
+    if [[ "${plaintext}" == "true" ]]; then
+        docker_args+=(-e HSYNC_ALLOW_PLAINTEXT=true)
+    fi
 
     docker "${docker_args[@]}" "${IMAGE_NAME}:${IMAGE_TAG}"
 

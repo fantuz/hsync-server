@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from hsync_common.models.sqlstore import reset_state_db_cache
 
-from hsync_server import publish_state, store_registry, tombstones, versions
+from hsync_server import publish_state, rename_state, store_registry, tombstones, versions
 from hsync_server.hashes import set_sha256_hashes
 
 CID = "TestClientX1234567890"
@@ -196,23 +196,56 @@ def test_one_commit_for_version_tombstone_and_receipt(tmp_path):
     assert db.conn.execute("PRAGMA synchronous").fetchone()[0] == 2
 
 
+def _simulate_worker_fork(bucket, monkeypatch):
+    versions.get_version_store(bucket)
+    tombstones.get_tombstone_store(bucket)
+    parent_pid = os.getpid() + 1
+    monkeypatch.setattr(store_registry, "_db_pid", parent_pid)
+    monkeypatch.setattr(versions._registry, "_pid", parent_pid)
+    monkeypatch.setattr(tombstones._registry, "_pid", parent_pid)
+
+
 def test_inherited_stores_rebind_to_the_same_worker_database(tmp_path, monkeypatch):
     root = tmp_path / "workers"
     root.mkdir()
     target = root / "file"
     source = root / "file.part"
-    versions.get_version_store("workers")
-    tombstones.get_tombstone_store("workers")
-    old_pid = os.getpid() + 1
-    monkeypatch.setattr(store_registry, "_db_pid", old_pid)
-    monkeypatch.setattr(versions._registry, "_pid", old_pid)
-    monkeypatch.setattr(tombstones._registry, "_pid", old_pid)
+    _simulate_worker_fork("workers", monkeypatch)
     source.write_bytes(b"body")
     publish_state.publish_file(
         "workers", str(root), str(target), str(source), _sha(b"body"), {CID: 7}, "v7", CID, 0
     )
     assert versions.get_version_store("workers").base_hash(target.name) == _sha(b"body")
     assert target.read_bytes() == b"body"
+
+
+@pytest.mark.parametrize("already_moved", [False, True])
+def test_first_worker_rename_uses_its_own_connection(temp_buckets_dir, monkeypatch, already_moved):
+    bucket = "rename-worker"
+    root = Path(temp_buckets_dir) / bucket
+    root.mkdir()
+    source = root / "before.txt"
+    target = root / "after.txt"
+    source.write_bytes(b"contents")
+    digest = _sha(b"contents")
+    versions.record_version(bucket, str(root), str(source), digest, {CID: 1})
+    if already_moved:
+        parent = versions.get_version_store(bucket).database
+        rename_state._reserve(parent, bucket, str(root), str(source), str(target), CID, digest)
+        source.replace(target)
+
+    _simulate_worker_fork(bucket, monkeypatch)
+    if already_moved:
+        rename_state.recover_pending_renames(str(root.parent))
+    else:
+        rename_state.move_and_record(bucket, str(root), str(source), str(target), CID, digest)
+
+    store = versions.get_version_store(bucket)
+    assert target.read_bytes() == b"contents"
+    assert not source.exists()
+    assert store.get(source.name) is None
+    assert store.base_hash(target.name) == digest
+    assert store.database.conn.execute("SELECT COUNT(*) FROM pending_rename").fetchone()[0] == 0
 
 
 def test_preload_reclaims_only_unreferenced_reserved_stages(tmp_path):

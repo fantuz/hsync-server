@@ -8,6 +8,7 @@ This module provides common utility functions used across API endpoints,
 including path validation, SHA-256 computation, and file permission handling.
 """
 
+import os
 from asyncio import to_thread
 from pathlib import Path
 from urllib.parse import quote
@@ -16,6 +17,7 @@ from fastapi import Request
 from hsync_common.disk import check_free_space
 from hsync_common.path_validation import (
     is_valid_bucket_name,
+    open_within,
     resolve_within,
 )
 from hsync_common.permissions import (
@@ -97,6 +99,54 @@ def resolve_within_bucket(bucket: str, rel: str, *, resolve_final: bool = True) 
     if rel in ("", "."):
         return str(Path(base).resolve())
     return resolve_within(base, rel, resolve_final=resolve_final)
+
+
+def open_within_bucket(
+    bucket: str,
+    rel: str,
+    flags: int,
+    mode: int = 0o666,
+    *,
+    resolve_final: bool = True,
+) -> int | None:
+    """
+    Open a client-supplied relative path inside a *specific* bucket without a TOCTOU window.
+
+    Like :func:`resolve_within_bucket`, the path is validated with
+    :func:`hsync_common.path_validation.validate_remote_relpath` and confined to
+    ``buckets_path/bucket``. Instead of returning a path string (which would be
+    opened later, creating a TOCTOU symlink-swap window), this function walks
+    every intermediate path component with ``O_NOFOLLOW | O_DIRECTORY`` via
+    ``dir_fd``-based ``os.open`` and returns an open file descriptor for the
+    final component. The caller owns the descriptor and must close it.
+
+    When *resolve_final* is False, ``O_NOFOLLOW`` is added to the final
+    component so a symlink at the endpoint is rejected — the caller can then
+    use ``os.lstat`` / ``os.unlinkat`` to operate on the link itself.
+
+    Args:
+        bucket: Target bucket name (already validated).
+        rel: Client-supplied bucket-relative path; ``""`` and ``"."`` refer
+            to the bucket root.
+        flags: ``os.O_*`` flags for the final open (e.g. ``O_RDONLY``).
+        mode: Permission bits for newly created files.
+        resolve_final: When True (default) the final component is opened
+            normally (symlinks followed). When False, ``O_NOFOLLOW`` is added
+            so a symlink endpoint is rejected.
+
+    Returns:
+        An open file descriptor, or ``None`` when the path is unsafe.
+    """
+    base = f"{get_buckets_path()}/{bucket}"
+    if rel in ("", "."):
+        try:
+            return os.open(base, flags | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0), mode)
+        except OSError:
+            return None
+    try:
+        return open_within(base, rel, flags, mode, resolve_final=resolve_final)
+    except OSError:
+        return None
 
 
 async def get_permissions(obj_path: str) -> str:

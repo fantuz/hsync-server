@@ -22,11 +22,10 @@ from loguru import logger as log
 
 from hsync_server.api.authz import check_bucket_access
 from hsync_server.auth import AuthContext, require_admin, verify_api_key
-from hsync_server.auth_store import get_auth_store
 from hsync_server.bucket_provisioning import create_bucket as _create_bucket
 from hsync_server.bucket_provisioning import delete_bucket as _delete_bucket
 from hsync_server.config import get_buckets_path, get_max_buckets_per_account
-from hsync_server.exceptions import ConflictError
+from hsync_server.exceptions import BucketQuotaExceededError, ConflictError
 from hsync_server.routers import auth_router
 
 
@@ -69,20 +68,28 @@ async def create_bucket(
 
     Returns 409 if the bucket name is already taken (directory exists).
     Returns 403 if the caller already owns ``max_buckets_per_account`` buckets
-    (per-account bucket quota).
+    (per-account bucket quota; the upload that would create a bucket enforces
+    the same cap).
     """
-    max_buckets = get_max_buckets_per_account()
-    if max_buckets > 0 and get_auth_store().count_owned_buckets(ctx.id) >= max_buckets:
+    # The quota decision lives in the shared provisioning path, so both
+    # self-service entry points enforce it; the body below stays the documented
+    # shape (the desktop probe reads the limit from it).
+    try:
+        _create_bucket(
+            bucket,
+            owner_account_id=ctx.id,
+            owner_name=ctx.name,
+            enforce_quota=True,
+        )
+    except BucketQuotaExceededError:
         return JSONResponse(
             status_code=status.HTTP_403_FORBIDDEN,
             content={
                 "info": "Bucket quota exceeded for account",
                 "bucket": bucket,
-                "max_buckets_per_account": max_buckets,
+                "max_buckets_per_account": get_max_buckets_per_account(),
             },
         )
-    try:
-        _create_bucket(bucket, owner_account_id=ctx.id, owner_name=ctx.name)
     except ConflictError:
         return JSONResponse(
             status_code=409,

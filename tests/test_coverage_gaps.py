@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import WebSocket, WebSocketDisconnect
+from hsync_common.transfer_paths import transfer_sidecar
 from httpx import AsyncClient
 
 from hsync_server.api.events import ws_events
@@ -32,7 +33,6 @@ from hsync_server.api.file_utils import (
     update_file_timestamp,
 )
 from hsync_server.constants import BACKUP_SUFFIX
-from hsync_server.transfer_paths import transfer_sidecar
 from tests.conftest import TEST_TOKEN
 
 # ---------------------------------------------------------------------------

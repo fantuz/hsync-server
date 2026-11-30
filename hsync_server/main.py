@@ -98,6 +98,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 10k LRU (otherwise every start and every listing past 10k re-hashes files).
     register_sha256_cache_provider()
     buckets_path = get_buckets_path()
+    # Settle interrupted moves before the preload scans the buckets, so the
+    # hash cache is built from the recovered layout.
     recover_pending_renames(buckets_path)
     recover_publications(buckets_path)
     log.info(f"Loading SHA-256 file hashes from: {buckets_path}")

@@ -36,6 +36,7 @@ from hsync_common.models.arbitration import is_conflicted_copy, merge_vclocks, t
 from hsync_common.models.file import File as LocalFile
 from hsync_common.models.file import invalidate_sha256_cache
 from hsync_common.models.history import HistoryEntry
+from hsync_common.transfer_paths import needs_compact_name, transfer_sidecar
 from loguru import logger as log
 
 from hsync_server.api.file_utils import prune_empty_dirs
@@ -44,7 +45,6 @@ from hsync_server.hashes import set_sha256_hash
 from hsync_server.history import capture_file
 from hsync_server.history import entry as history_entry
 from hsync_server.tombstones import clear_deletion, deletion_vclock, record_path_deletion
-from hsync_server.transfer_paths import needs_compact_name, transfer_sidecar
 from hsync_server.versions import (
     clear_version,
     get_server_cid,
@@ -63,8 +63,15 @@ def delete_path_state(
     Returns the deleted ``LocalFile`` (``None`` when it was already gone).
     Synchronous so the admin CLI can call it without an event loop; the REST
     handler broadcasts the ``deleted`` event afterwards.
+
+    Link-aware: a symlink entry exists even when its target does not, so a
+    dangling link is removed (the link, never the target) instead of being
+    treated as already gone. The returned model is the link path's and carries
+    no digest: a link has no content identity of its own, so its target is
+    never read and never hashed.
     """
-    if not os.path.lexists(abs_path):
+    path = Path(abs_path)
+    if not (path.is_symlink() or path.exists()):
         return None
     # Peers identify a deletion by path. Reading a link as a regular file
     # would hash its target and attach that digest to the link's tombstone.
@@ -364,8 +371,6 @@ def prune_orphaned_backups(
             # Only a surviving primary can identify a compact snapshot for pruning.
             primary = entry
             path = Path(transfer_sidecar(primary, BACKUP_SUFFIX))
-            if path.name.endswith(BACKUP_SUFFIX):
-                continue  # The legacy snapshot is visited in its own right.
         else:
             continue
         if not _is_stale_regular(path, cutoff) or not primary.exists():

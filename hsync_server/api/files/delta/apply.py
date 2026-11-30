@@ -57,6 +57,7 @@ from hsync_common.models.version import decode_wire_vclock, relpath_in_bucket
 from hsync_common.permissions import is_valid_octal_permissions
 from hsync_common.protocol.rest import REST_DELTA_APPLY_SUFFIX, rest_bucket_template
 from hsync_common.time_utils import conflict_timestamp
+from hsync_common.transfer_paths import transfer_sidecar
 from loguru import logger as log
 
 from hsync_server.api.connection_manager import bucket_manager
@@ -107,7 +108,6 @@ from hsync_server.tombstones import (
     deletion_marker_snapshot,
     destination_mutation_since,
 )
-from hsync_server.transfer_paths import transfer_sidecar
 
 
 def _unprocessable(detail: str, **extra: Any) -> JSONResponse:

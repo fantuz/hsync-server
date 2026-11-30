@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Commit each verified upload's causal version, clock floor, tombstone removal
+  and recovery record in one SQLite transaction. After a worker stops, the hub
+  can finish publishing a full upload or delta on restart or the next request.
+- Upload status returns offset zero for an empty file with an incompatible partial.
+
+## [1.2.0]
+
 ### Added
 
 - `hsync-server admin maintenance prune-backups` reclaims the `<path>.backup`
@@ -25,13 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The history store prunes itself: a daily sweep (with an immediate first pass)
   applies the retention window and the volume share, and a failed sweep is logged
   and retried instead of stopping the server.
+- `HSYNC_HOST` sets the bind address (loopback by default) and
+  `HSYNC_ALLOW_PLAINTEXT` opts in to cleartext HTTP/WS on a non-loopback bind.
 
 ### Changed
 
-- Commit each verified upload's causal version, clock floor, tombstone removal
-  and recovery record in one SQLite transaction. After a worker stops, the hub
-  can finish publishing a full upload or delta on restart or the next request.
-- Upload status returns offset zero for an empty file with an incompatible partial.
 - Upload arbitration orders concurrent uploads by the advertised corrected mtimes
   (a fixed one-second guard; content identity within it). The receiver's own clock
   trust never gates it: a host that cannot vouch for its clock already advertises
@@ -52,6 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only, so the response no longer maps the request schema to the caller.
 - Enabling `HSYNC_ENABLE_DOCS` on a non-loopback bind logs a warning: the shipped
   Swagger UI and OpenAPI schema describe the whole API to whoever reaches them.
+- The server binds `127.0.0.1` by default: serving the network is an explicit
+  `HSYNC_HOST`/`--host` decision, and a cleartext bind on a routable interface is
+  refused at startup unless `HSYNC_ALLOW_PLAINTEXT=true`.
 
 ### Fixed
 
@@ -71,6 +81,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`close_shared_state`), so the final WAL checkpoint runs and no connection is
   left to the garbage collector; the admin subcommands, which never enter the
   lifespan, close through `atexit`.
+- A bucket-creation race no longer removes the winner's directory, and a failed
+  ownership insert withdraws only a still-empty directory.
+- A rename is journaled in the bucket's state DB before the filesystem move: an
+  interrupted move is settled at the next start (or on the next request to the
+  bucket) instead of leaving a deletion marker on a live source or a destination
+  without its version, and a refused move leaves the source and its deletion
+  history untouched.
+- `DELETE …/files` and the live `deleted` handler remove a dangling symlink
+  instead of leaving it on disk, and the marker belongs to the link path: the
+  target is never read, so its digest is never attached to the deletion.
+- The upload that creates a bucket enforces `HSYNC_MAX_BUCKETS_PER_ACCOUNT`
+  too: a first upload can no longer exceed the per-account cap (403, nothing
+  created); the admin CLI and the admin create-on-behalf endpoint stay exempt.
+- A `deleted` event shaped as a directory for a symlink now removes the link
+  (a dir-symlink included) instead of failing the `rmtree` and leaving it on the
+  hub; the target tree is never touched.
 
 ## [1.1.0] - 2026-11-11
 

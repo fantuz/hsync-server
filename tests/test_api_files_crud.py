@@ -344,6 +344,59 @@ class TestFileDelete:
         assert len(tombs) == 1
 
     @pytest.mark.asyncio
+    async def test_delete_removes_a_dangling_symlink(
+        self, client: AsyncClient, temp_buckets_dir: str
+    ):
+        """The link is the entry: a missing target must not block its removal."""
+        bucket_path = os.path.join(temp_buckets_dir, "deletelink")
+        os.makedirs(bucket_path)
+        link = os.path.join(bucket_path, "dangling.bin")
+        try:
+            os.symlink("missing-target.bin", link)
+        except OSError:
+            pytest.skip("symlink creation is not permitted on this platform")
+
+        response = await client.request(
+            "DELETE",
+            "/api/v1/buckets/deletelink/files",
+            data={"cid": "TestClientX1234567890", "filename": "dangling.bin"},
+        )
+
+        assert response.status_code == 200
+        assert not os.path.lexists(link)
+        # The marker still has to be recorded, or an offline peer would
+        # resurrect the path on its next reconcile.
+        tombs = (await client.get("/api/v1/buckets/deletelink/tombstones")).json()
+        assert len(tombs) == 1
+
+    @pytest.mark.asyncio
+    async def test_delete_removes_a_link_but_not_its_target(
+        self, client: AsyncClient, temp_buckets_dir: str
+    ):
+        """Deleting a link removes the directory entry, never the target."""
+        bucket_path = os.path.join(temp_buckets_dir, "deletelinktarget")
+        os.makedirs(bucket_path)
+        target = os.path.join(bucket_path, "target.bin")
+        with open(target, "wb") as f:
+            f.write(b"payload")
+        link = os.path.join(bucket_path, "link.bin")
+        try:
+            os.symlink("target.bin", link)
+        except OSError:
+            pytest.skip("symlink creation is not permitted on this platform")
+
+        response = await client.request(
+            "DELETE",
+            "/api/v1/buckets/deletelinktarget/files",
+            data={"cid": "TestClientX1234567890", "filename": "link.bin"},
+        )
+
+        assert response.status_code == 200
+        assert not os.path.lexists(link)
+        with open(target, "rb") as f:
+            assert f.read() == b"payload"
+
+    @pytest.mark.asyncio
     async def test_delete_nonexistent_file(self, client: AsyncClient, temp_buckets_dir: str):
         """Delete non-existent file returns 404."""
         bucket_path = os.path.join(temp_buckets_dir, "deletebucket2")

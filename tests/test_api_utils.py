@@ -18,6 +18,7 @@ from hsync_server.api.utils import (
     ensure_disk_space,
     get_permissions,
     is_valid_bucket,
+    open_within_bucket,
     read_request_body_capped,
     resolve_within_bucket,
     set_directory_permissions,
@@ -283,6 +284,97 @@ class TestResolveWithinBucket:
             assert resolve_within_bucket("b", ".hsyncignore") is None
             assert resolve_within_bucket("b", "sub/.hsyncstate") is None
             assert resolve_within_bucket("b", ".hsyncfolder") is None
+
+
+class TestOpenWithInBucket:
+    """Tests for open_within_bucket (TOCTOU-safe per-bucket file opening)."""
+
+    def test_opens_existing_file(self, tmp_path):
+        """An existing file can be opened and read through open_within_bucket."""
+        bucket_dir = tmp_path / "b"
+        bucket_dir.mkdir()
+        (bucket_dir / "file.txt").write_text("hello")
+        with patch("hsync_server.api.utils.get_buckets_path", return_value=str(tmp_path)):
+            fd = open_within_bucket("b", "file.txt", os.O_RDONLY)
+        try:
+            assert fd is not None
+            assert os.read(fd, 1024) == b"hello"
+        finally:
+            os.close(fd)
+
+    def test_rejects_path_traversal(self, tmp_path):
+        """Path traversal is rejected (returns None)."""
+        with patch("hsync_server.api.utils.get_buckets_path", return_value=str(tmp_path)):
+            fd = open_within_bucket("b", "../escape.txt", os.O_RDONLY)
+        assert fd is None
+
+    def test_rejects_escaping_intermediate_symlink(self, tmp_path):
+        """An intermediate symlink that escapes the bucket is rejected."""
+        bucket_dir = tmp_path / "b"
+        bucket_dir.mkdir()
+        outside = tmp_path / "outside_dir"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("leaked")
+        (bucket_dir / "hop").symlink_to(outside, target_is_directory=True)
+        with patch("hsync_server.api.utils.get_buckets_path", return_value=str(tmp_path)):
+            fd = open_within_bucket("b", "hop/secret.txt", os.O_RDONLY)
+        assert fd is None
+
+    def test_rejects_escaping_final_symlink_resolve_final_false(self, tmp_path):
+        """A final symlink escaping the bucket is rejected with resolve_final=False."""
+        bucket_dir = tmp_path / "b"
+        bucket_dir.mkdir()
+        outside = tmp_path / "outside_file.txt"
+        outside.write_text("secret")
+        (bucket_dir / "evil").symlink_to(outside)
+        with patch("hsync_server.api.utils.get_buckets_path", return_value=str(tmp_path)):
+            fd = open_within_bucket("b", "evil", os.O_RDONLY, resolve_final=False)
+        assert fd is None
+
+    def test_follows_final_symlink_with_default_resolve_final(self, tmp_path):
+        """A final symlink whose target stays inside the bucket is followed."""
+        bucket_dir = tmp_path / "b"
+        bucket_dir.mkdir()
+        (bucket_dir / "real.txt").write_text("target-content")
+        (bucket_dir / "link.txt").symlink_to("real.txt")
+        with patch("hsync_server.api.utils.get_buckets_path", return_value=str(tmp_path)):
+            fd = open_within_bucket("b", "link.txt", os.O_RDONLY)
+        try:
+            assert fd is not None
+            assert os.read(fd, 1024) == b"target-content"
+        finally:
+            os.close(fd)
+
+    def test_file_not_found_returns_none(self, tmp_path):
+        """A non-existent file returns None (not an exception)."""
+        bucket_dir = tmp_path / "b"
+        bucket_dir.mkdir()
+        with patch("hsync_server.api.utils.get_buckets_path", return_value=str(tmp_path)):
+            fd = open_within_bucket("b", "nonexistent.txt", os.O_RDONLY)
+        assert fd is None
+
+    def test_bucket_root_opens_as_directory(self, tmp_path):
+        """Opening the bucket root (empty rel) returns a directory fd."""
+        bucket_dir = tmp_path / "b"
+        bucket_dir.mkdir()
+        with patch("hsync_server.api.utils.get_buckets_path", return_value=str(tmp_path)):
+            fd = open_within_bucket("b", "", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            assert fd is not None
+            # Reading a directory should fail with EISDIR
+            try:
+                os.read(fd, 1024)
+                raise AssertionError("should have raised IsADirectoryError")
+            except IsADirectoryError:
+                pass
+        finally:
+            os.close(fd)
+
+    def test_internal_name_rejected(self, tmp_path):
+        """Internal sync-engine filenames are rejected."""
+        with patch("hsync_server.api.utils.get_buckets_path", return_value=str(tmp_path)):
+            fd = open_within_bucket("b", ".hsyncignore", os.O_RDONLY)
+        assert fd is None
 
 
 # =============================================================================

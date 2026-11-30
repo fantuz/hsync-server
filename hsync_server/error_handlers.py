@@ -19,6 +19,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .exceptions import (
     AuthenticationError,
+    BucketQuotaExceededError,
     ConflictError,
     ConflictLostError,
     FileOperationError,
@@ -39,6 +40,7 @@ EXCEPTION_STATUS_CODES: dict[type, int] = {
     InvalidApiKeyError: status.HTTP_401_UNAUTHORIZED,
     MissingApiKeyError: status.HTTP_403_FORBIDDEN,
     ForbiddenError: status.HTTP_403_FORBIDDEN,
+    BucketQuotaExceededError: status.HTTP_403_FORBIDDEN,
     ConflictError: status.HTTP_409_CONFLICT,
     AuthenticationError: status.HTTP_401_UNAUTHORIZED,
     SupersededError: status.HTTP_409_CONFLICT,

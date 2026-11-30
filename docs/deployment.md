@@ -263,6 +263,12 @@ Caddy automatically provisions and renews Let's Encrypt certificates. Replace
 > self-signed certificate (e.g. `urllib.request` with an unverified SSL context),
 > otherwise the healthcheck will fail.
 
+> **Plaintext behind the proxy**: a cleartext bind on a routable interface is
+> refused at startup. The container answers on `0.0.0.0` inside its own network
+> namespace, so this stack needs `HSYNC_ALLOW_PLAINTEXT=true` in `prod.env`
+> (below). It is safe here because the service is only `expose`d to `hsync-net`
+> and Caddy is the single entry point — never publish the plaintext port itself.
+
 ### Environment file (`prod.env`)
 
 ```dotenv
@@ -274,6 +280,9 @@ HSYNC_LOG_ROTATION=100 MB
 HSYNC_LOG_RETENTION=30 days
 HSYNC_TOMBSTONE_TTL_DAYS=30
 HSYNC_TRUSTED_PROXIES=172.16.0.0/12
+# Reverse proxy terminates TLS and is the only reachable path to the server.
+# Drop this line if you enable the built-in TLS terminator instead.
+HSYNC_ALLOW_PLAINTEXT=true
 ```
 
 > **Important**: Generate a strong random admin key (64 hex):
