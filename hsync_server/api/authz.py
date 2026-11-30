@@ -24,6 +24,7 @@ bucket authorization.
 
 from pathlib import Path
 
+from hsync_server import rename_state
 from hsync_server.api.utils import is_valid_bucket
 from hsync_server.auth import AuthContext
 from hsync_server.auth_store import get_auth_store
@@ -60,11 +61,12 @@ def check_bucket_access(bucket: str, ctx: AuthContext) -> None:
     caller has no membership on both map to ``BucketNotFoundError`` (404) so
     that existence is never leaked; a malformed name is a 400.
     """
-    bucket_or_404(bucket)
+    directory = bucket_or_404(bucket)
     store = get_auth_store()
     if not store.has_access(ctx.id, bucket, is_admin=(ctx.role == "admin")):
         # 404 to avoid leaking existence.
         raise BucketNotFoundError(details={"bucket": bucket})
+    rename_state.retry_pending_rename(bucket, str(directory))
 
 
 def ensure_bucket_access(bucket: str, ctx: AuthContext) -> None:

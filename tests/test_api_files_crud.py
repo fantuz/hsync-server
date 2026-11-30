@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 
 import pytest
+from hsync_common.models.tombstone import tombstone_key
 from httpx import AsyncClient
 
 
@@ -286,6 +287,34 @@ class TestFileList:
 
 class TestFileDelete:
     """Tests for file deletion endpoint."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("target_exists", [False, True])
+    async def test_delete_symlink_preserves_target(
+        self, client: AsyncClient, temp_buckets_dir: str, target_exists: bool
+    ):
+        bucket = Path(temp_buckets_dir, "links")
+        bucket.mkdir()
+        target = bucket / "target"
+        if target_exists:
+            target.write_bytes(b"keep me")
+        link = bucket / "alias"
+        link.symlink_to(target.name)
+
+        response = await client.request(
+            "DELETE",
+            "/api/v1/buckets/links/files",
+            data={"cid": "TestClientX1234567890", "filename": "alias"},
+        )
+        assert response.status_code == 200
+        assert not os.path.lexists(link)
+        if target_exists:
+            assert target.read_bytes() == b"keep me"
+        else:
+            assert not target.exists()
+        markers = (await client.get("/api/v1/buckets/links/tombstones")).json()
+        assert set(markers) == {tombstone_key("alias")}
+        assert markers[tombstone_key("alias")]["sha256"] is None
 
     @pytest.mark.asyncio
     async def test_delete_file(self, client: AsyncClient, temp_buckets_dir: str):

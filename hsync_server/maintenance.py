@@ -64,9 +64,11 @@ def delete_path_state(
     Synchronous so the admin CLI can call it without an event loop; the REST
     handler broadcasts the ``deleted`` event afterwards.
     """
-    if not Path(abs_path).exists():
+    if not os.path.lexists(abs_path):
         return None
-    src = LocalFile.get(abs_path)
+    # Peers identify a deletion by path. Reading a link as a regular file
+    # would hash its target and attach that digest to the link's tombstone.
+    src = LocalFile(filepath=abs_path) if Path(abs_path).is_symlink() else LocalFile.get(abs_path)
     # Preserve the bytes before the tombstone makes them unreachable (ADR-0057).
     # A failed capture leaves the deletion intact: the tombstone is what keeps the
     # cluster correct, the copy is only what makes the loss undoable.

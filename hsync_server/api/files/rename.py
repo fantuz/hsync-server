@@ -21,7 +21,6 @@ a tick, stale deletion markers are dropped). A rename is not a content edit.
 
 import hmac
 from copy import deepcopy
-from os import replace
 from pathlib import Path
 from typing import Annotated
 
@@ -33,7 +32,7 @@ from hsync_common.ids import is_valid_cid
 from hsync_common.listing import file_entry
 from hsync_common.models.dir import Dir
 from hsync_common.models.event import Event, EventName
-from hsync_common.models.file import File, invalidate_sha256_cache
+from hsync_common.models.file import File
 from hsync_common.models.version import relpath_in_bucket
 from hsync_common.permissions import is_valid_octal_permissions
 from hsync_common.protocol.rest import REST_FILES_SUFFIX, rest_bucket_template
@@ -60,14 +59,9 @@ from hsync_server.exceptions import (
 from hsync_server.exceptions import FileNotFoundError as HSyncFileNotFoundError
 from hsync_server.hashes import set_sha256_hash
 from hsync_server.rate_limiter import RATE_LIMIT_DEFAULT, limiter
+from hsync_server.rename_state import move_and_record
 from hsync_server.routers import auth_router
-from hsync_server.tombstones import (
-    clear_deletion,
-    clear_deletion_tree,
-    record_deletion_tree,
-    record_path_deletion,
-)
-from hsync_server.versions import move_version, move_version_prefix, server_version_info
+from hsync_server.versions import server_version_info
 
 
 def _validate_rename_request(
@@ -158,7 +152,7 @@ def _apply_rename_move(
     expected_sha256: str,
     cid: str,
 ) -> File | None:
-    """Check the destination, tombstone the source, move, and move causal state.
+    """Check the destination and move the entry with its causal state.
 
     Runs without an ``await`` between the destination check and the move, so the
     pair is atomic on one event loop. Returns the source's ``File`` model (files
@@ -184,37 +178,10 @@ def _apply_rename_move(
                     message="Source content no longer matches the expected checksum",
                     details={"bucket": bucket, "filename": src},
                 )
-        # Tombstones first, exactly like the delete endpoint: a crash between the
-        # marker and the move leaves a harmless marker (the next upload clears
-        # it), while the reverse order could lose the deletion proof.
-        if is_dir:
-            # The version entries are carried to the destination below, so they
-            # must survive this tombstone pass.
-            record_deletion_tree(bucket, local_bucket, src_path, cid=cid, clear_versions=False)
-        else:
-            record_path_deletion(
-                bucket,
-                local_bucket,
-                src_path,
-                sha256sum=src_meta.sha256sum if src_meta else None,
-                cid=cid,
-            )
-        dst_parent = Path(dst_path).parent
-        if not dst_parent.exists():
-            dst_parent.mkdir(parents=True, exist_ok=True)
-        replace(src_path, dst_path)
-        invalidate_sha256_cache(src_path)
-        invalidate_sha256_cache(dst_path)
-        # Causal ownership moves with the content: a rename is not an edit, so the
-        # stored clock is carried over unchanged (no tick). The destination may
-        # carry markers from an earlier delete; the rename repopulates it, so they
-        # must be dropped or peers would treat it as deleted.
-        if is_dir:
-            move_version_prefix(bucket, local_bucket, src_path, dst_path)
-            clear_deletion_tree(bucket, local_bucket, dst_path)
-        else:
-            move_version(bucket, local_bucket, src_path, dst_path)
-            clear_deletion(bucket, local_bucket, dst_path)
+        Path(dst_path).parent.mkdir(parents=True, exist_ok=True)
+        move_and_record(
+            bucket, local_bucket, src_path, dst_path, cid, src_meta.sha256sum if src_meta else None
+        )
     except OSError as e:
         # Only the exception type is exposed: the raw message embeds absolute
         # filesystem paths.

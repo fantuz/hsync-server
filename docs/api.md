@@ -149,7 +149,7 @@ published. An unknown entry or bucket answers `404`, and a failed write `500`.
 | `PATCH` | `/api/v1/buckets/{bucket}/files/permissions?filename={path}&permissions={octal}` | Update a file's permissions only (no content upload) | 500/min |
 | `PATCH` | `/api/v1/buckets/{bucket}/files?src={path}&dst={path}` | Move/rename a file or directory (no content upload) | 500/min |
 | `GET` | `/api/v1/buckets/{bucket}/dirs` | List directory permissions in the bucket | 500/min |
-| `DELETE` | `/api/v1/buckets/{bucket}/files` | Delete a file | 500/min |
+| `DELETE` | `/api/v1/buckets/{bucket}/files` | Delete a file or the symbolic link itself, including a dangling link | 500/min |
 
 > A download is always served with the file's exact bytes: either as-is, or
 > zstd-compressed (`Content-Encoding: zstd`) when the file is eligible. The body
@@ -188,6 +188,11 @@ The move is causal, not merely physical: the vacated path gets a deletion marker
 markers are dropped, and the stored version clock travels unchanged to the new
 path — a rename is not a content edit. Connected peers receive a `renamed` event
 and apply it as a local move.
+If the filesystem refuses the move, the source retains its contents and
+deletion history. After a server restart, HSYNC finishes the bookkeeping for
+a move that already reached disk before it serves the bucket.
+If both paths were changed externally and the server cannot identify the
+moved entry, inspect both paths before resuming service.
 
 ### Presence
 

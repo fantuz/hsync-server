@@ -46,11 +46,13 @@ __all__ = [
     "reset_cache",
     "server_version_info",
     "server_version_info_for_relpath",
+    "version_lock",
 ]
 
 # Fork-safe, thread-safe per-bucket registry (shared scaffolding with
 # ``tombstones.py``; see ``store_registry.PerBucketStores``).
 _registry: PerBucketStores[SyncStateStore] = PerBucketStores()
+version_lock = _registry.lock
 
 _SERVER_CID_FILENAME = ".hsyncnodeid"
 

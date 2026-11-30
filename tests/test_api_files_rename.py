@@ -13,10 +13,14 @@ import hashlib
 import io
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from hsync_common.models.sqlstore import reset_state_db_cache
 from hsync_common.models.tombstone import tombstone_key
 from httpx import AsyncClient
+
+from hsync_server import rename_state, tombstones, versions
 
 
 async def _upload(client: AsyncClient, bucket: str, name: str, content: bytes) -> None:
@@ -269,3 +273,89 @@ class TestRenameDirectory:
         markers = (await client.get(f"/api/v1/buckets/{bucket}/tombstones")).json()
         assert tombstone_key("tree/one.bin") in markers
         assert tombstone_key("tree/two.bin") in markers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moved", [False, True])
+@pytest.mark.parametrize("directory", [False, True])
+async def test_rename_recovers_after_restart(
+    client, temp_buckets_dir, monkeypatch, moved, directory
+):
+    bucket = "recovery"
+    root = Path(temp_buckets_dir, bucket)
+    root.mkdir()
+    old = "a/file" if directory else "a"
+    new = "b/file" if directory else "b"
+    await _upload(client, bucket, old, b"keep")
+    files = f"/api/v1/buckets/{bucket}/files"
+    markers = f"/api/v1/buckets/{bucket}/tombstones"
+    before = (await client.get(files)).json()[0]["version"]
+    # An earlier deletion marker must survive a refused move verbatim.
+    tombstones.record_path_deletion(bucket, str(root), str(root / old))
+    prior = (await client.get(markers)).json()
+    monkeypatch.setattr(rename_state, "_pending", set())
+    with (
+        patch.object(rename_state, "replace", wraps=os.replace) as move,
+        patch.object(
+            rename_state, "_settle", side_effect=OSError("interrupted before bookkeeping")
+        ),
+    ):
+        if not moved:
+            move.side_effect = PermissionError("move refused")
+        response = await client.patch(files, params={"src": "a", "dst": "b"})
+    assert response.status_code == 500
+
+    tombstones.reset_cache()
+    versions.reset_cache()
+    reset_state_db_cache()
+    rename_state._pending.clear()
+    rename_state.recover_pending_renames(temp_buckets_dir)
+    remaining = new if moved else old
+    assert (root / remaining).read_bytes() == b"keep"
+    assert not (root / (old if moved else new)).exists()
+    listing = (await client.get(files)).json()
+    assert [(e["filepath"], e["version"]["vclock"]) for e in listing] == [
+        (remaining, before["vclock"])
+    ]
+    after = (await client.get(markers)).json()
+    if moved:
+        assert tombstone_key(old) in after and after != prior
+        assert tombstone_key(new) not in after
+    else:
+        assert after == prior
+
+
+@pytest.mark.asyncio
+async def test_metadata_write_failure_retries_before_next_read(
+    client, temp_buckets_dir, monkeypatch
+):
+    bucket = "retry"
+    root = Path(temp_buckets_dir, bucket)
+    root.mkdir()
+    await _upload(client, bucket, "old", b"payload")
+    files = f"/api/v1/buckets/{bucket}/files"
+    before = (await client.get(files)).json()[0]["version"]
+    monkeypatch.setattr(rename_state, "_pending", set())
+    with patch.object(rename_state, "move_version", side_effect=OSError("state write")):
+        response = await client.patch(files, params={"src": "old", "dst": "new"})
+    assert response.status_code == 500
+    assert tombstones.get_tombstone_store(bucket).get("old") is None
+    listing = (await client.get(files)).json()
+    assert listing[0]["filepath"] == "new"
+    assert listing[0]["version"]["vclock"] == before["vclock"]
+    assert tombstones.get_tombstone_store(bucket).get("old") is not None
+
+
+@pytest.mark.asyncio
+async def test_refused_move_leaves_source_unmarked(client, temp_buckets_dir):
+    root = Path(temp_buckets_dir, "refused")
+    root.mkdir()
+    await _upload(client, "refused", "old", b"payload")
+    with patch.object(rename_state, "replace", side_effect=PermissionError("move refused")):
+        response = await client.patch(
+            "/api/v1/buckets/refused/files", params={"src": "old", "dst": "new"}
+        )
+    assert response.status_code == 500
+    assert (root / "old").read_bytes() == b"payload"
+    assert not (root / "new").exists()
+    assert (await client.get("/api/v1/buckets/refused/tombstones")).json() == {}

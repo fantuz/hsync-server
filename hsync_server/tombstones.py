@@ -43,11 +43,13 @@ __all__ = [
     "record_deletion_tree",
     "record_path_deletion",
     "reset_cache",
+    "tombstone_lock",
 ]
 
 # Fork-safe, thread-safe per-bucket registry (shared scaffolding with
 # ``versions.py``; see ``store_registry.PerBucketStores``).
 _registry: PerBucketStores[TombstoneStore] = PerBucketStores()
+tombstone_lock = _registry.lock
 
 
 def get_tombstone_store(bucket: str) -> TombstoneStore:
@@ -127,13 +129,17 @@ def clear_deletion_tree(bucket: str, bucket_dir: str, abs_dir: str) -> None:
             clear_deletion(bucket, bucket_dir, str(Path(root) / name))
 
 
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
 def record_deletion_tree(
     bucket: str,
     bucket_dir: str,
     abs_dir: str,
     *,
     cid: str | None = None,
-    clear_versions: bool = True,
+    moved_from: str | None = None,
 ) -> int:
     """Mint a causal tombstone for every file under *abs_dir*; return the count.
 
@@ -143,29 +149,29 @@ def record_deletion_tree(
     tombstones, sentinels are per-peer and never minted, and each call inherits
     the stored version clock exactly like a single-path deletion (ADR-0003).
 
-    ``clear_versions`` distinguishes the two callers: a deletion drops each
-    file's version entry (a re-created path starts fresh), while a rename must
-    keep them — ownership moves to the destination through
-    :func:`hsync_server.versions.move_version_prefix`.
-
-    Best-effort by contract: a failure to record one marker must never abort
-    the surrounding filesystem operation.
+    After a rename, walk the new location but record old paths and retain
+    their versions for transfer. A failed rename-state write must be retried.
     """
     recorded = 0
-    for root, _dirs, files in walk(abs_dir):
+    for root, _dirs, files in walk(abs_dir, onerror=_raise_walk_error if moved_from else None):
         for name in files:
             child = str(Path(root) / name)
+            old_path = (
+                str(Path(moved_from) / Path(child).relative_to(abs_dir)) if moved_from else child
+            )
             try:
-                child_obj = File.get(child)
+                child_obj = None if Path(child).is_symlink() else File.get(child)
                 sha256sum = child_obj.sha256sum if child_obj else None
             except OSError:
                 sha256sum = None
             try:
-                if record_path_deletion(bucket, bucket_dir, child, sha256sum=sha256sum, cid=cid):
-                    if clear_versions:
+                if record_path_deletion(bucket, bucket_dir, old_path, sha256sum=sha256sum, cid=cid):
+                    if moved_from is None:
                         clear_version(bucket, bucket_dir, child)
                     recorded += 1
             except Exception as e:  # pragma: no cover - best-effort bookkeeping
+                if moved_from is not None:
+                    raise
                 log.debug(f"Could not record tombstone for {child}: {e}")
     return recorded
 

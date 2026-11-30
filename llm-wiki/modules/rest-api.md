@@ -365,14 +365,21 @@ transports.
   upload. The whole check+move runs without an `await` in between, so on the
   single event loop it is atomic with respect to other requests (same reasoning
   as the delete endpoint).
-- Causal bookkeeping mirrors the live `renamed` handler
-  (`hsync_server/api/events_handlers/handlers.py::handle_renamed_event`): a tombstone is
-  recorded for the source **before** the move
+- `hsync_server/rename_state.py::move_and_record` saves the intended move in
+  the bucket's state DB before replacing the path. A filesystem error leaves
+  the source's prior markers intact. `hsync_server/rename_state.py::recover_pending_renames`
+  settles pending moves at startup by checking the recorded file identity.
+  The private SQLite journal holds the two relative paths while the move is
+  pending. A backup of the database or its write-ahead log can retain them.
+  The tombstone API continues to expose hashed paths.
+  For a completed move, a transaction records the source tombstones
   (`hsync_server/tombstones.py::record_path_deletion`; a directory mints one per descendant
   through `hsync_server/tombstones.py::record_deletion_tree`, which the delete handler shares),
   then `hsync_server/versions.py::move_version` / `hsync_server/versions.py::move_version_prefix` carry the
   stored clock to the destination unchanged (a rename is not an edit) and
   `clear_deletion` / `clear_deletion_tree` drop stale destination markers.
+- The delete endpoint unlinks symbolic links, including dangling links, and
+  records a marker for the link path without reading its target.
 - The response is `{info, file, version}` — the destination listing entry plus
   the carried `VersionInfo` the caller records as its new merge base (a rename
   never ticks a clock). Metadata (`mtime`, sanitized `permissions`) is applied so
